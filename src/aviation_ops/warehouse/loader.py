@@ -1,62 +1,214 @@
-__all__ = ["BaseLoader", "FullLoader", "SafeLoader", "Loader", "UnsafeLoader"]
+import logging
+from typing import Sequence
 
-from .reader import *
-from .scanner import *
-from .parser import *
-from .composer import *
-from .constructor import *
-from .resolver import *
+import psycopg
+
+from aviation_ops.config import Settings, get_settings
+from aviation_ops.storage import MinIOStorage
+
+logger = logging.getLogger(__name__)
+
+DDL_STATEMENTS: tuple[str, ...] = (
+    "CREATE SCHEMA IF NOT EXISTS raw;",
+    """
+    CREATE TABLE IF NOT EXISTS raw.opensky_states (
+        event_hash CHAR(64) PRIMARY KEY,
+        batch_id VARCHAR(64) NOT NULL,
+        snapshot_ts_utc TIMESTAMPTZ NOT NULL,
+        icao24 VARCHAR(16) NOT NULL,
+        callsign VARCHAR(32),
+        origin_country VARCHAR(128) NOT NULL,
+        time_position BIGINT,
+        last_contact BIGINT NOT NULL,
+        longitude DOUBLE PRECISION NOT NULL,
+        latitude DOUBLE PRECISION NOT NULL,
+        baro_altitude DOUBLE PRECISION,
+        on_ground BOOLEAN NOT NULL,
+        velocity DOUBLE PRECISION,
+        true_track DOUBLE PRECISION,
+        vertical_rate DOUBLE PRECISION,
+        ingested_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw.metar_observations (
+        event_hash CHAR(64) PRIMARY KEY,
+        batch_id VARCHAR(64) NOT NULL,
+        icao_id VARCHAR(10) NOT NULL,
+        obs_time_utc TIMESTAMPTZ NOT NULL,
+        temp_c DOUBLE PRECISION,
+        wind_speed_kt DOUBLE PRECISION,
+        visibility_sm DOUBLE PRECISION,
+        flight_category VARCHAR(16),
+        raw_metar TEXT NOT NULL,
+        ingested_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS raw.airports_reference (
+        airport_icao VARCHAR(10) PRIMARY KEY,
+        airport_name TEXT,
+        airport_type VARCHAR(64),
+        iso_country VARCHAR(8),
+        municipality TEXT,
+        latitude_deg DOUBLE PRECISION NOT NULL,
+        longitude_deg DOUBLE PRECISION NOT NULL,
+        elevation_ft DOUBLE PRECISION,
+        ingested_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
+)
+
+OPENSKY_COLUMNS: tuple[str, ...] = (
+    "event_hash",
+    "batch_id",
+    "snapshot_ts_utc",
+    "icao24",
+    "callsign",
+    "origin_country",
+    "time_position",
+    "last_contact",
+    "longitude",
+    "latitude",
+    "baro_altitude",
+    "on_ground",
+    "velocity",
+    "true_track",
+    "vertical_rate",
+)
+
+METAR_COLUMNS: tuple[str, ...] = (
+    "event_hash",
+    "batch_id",
+    "icao_id",
+    "obs_time_utc",
+    "temp_c",
+    "wind_speed_kt",
+    "visibility_sm",
+    "flight_category",
+    "raw_metar",
+)
+
+AIRPORTS_COLUMNS: tuple[str, ...] = (
+    "airport_icao",
+    "airport_name",
+    "airport_type",
+    "iso_country",
+    "municipality",
+    "latitude_deg",
+    "longitude_deg",
+    "elevation_ft",
+)
 
 
-class BaseLoader(Reader, Scanner, Parser, Composer, BaseConstructor, BaseResolver):
-    def __init__(self, stream):
-        Reader.__init__(self, stream)
-        Scanner.__init__(self)
-        Parser.__init__(self)
-        Composer.__init__(self)
-        BaseConstructor.__init__(self)
-        BaseResolver.__init__(self)
+def ensure_raw_schema(conn: psycopg.Connection) -> None:
+    """Create the raw schema and target tables idempotently."""
+    with conn.transaction():
+        with conn.cursor() as cur:
+            for stmt in DDL_STATEMENTS:
+                cur.execute(stmt)
 
 
-class FullLoader(Reader, Scanner, Parser, Composer, FullConstructor, Resolver):
-    def __init__(self, stream):
-        Reader.__init__(self, stream)
-        Scanner.__init__(self)
-        Parser.__init__(self)
-        Composer.__init__(self)
-        FullConstructor.__init__(self)
-        Resolver.__init__(self)
+def _load_keys_into_table(
+    conn: psycopg.Connection,
+    storage: MinIOStorage,
+    table_name: str,
+    columns: Sequence[str],
+    conflict_column: str,
+    keys: Sequence[str],
+) -> dict[str, int]:
+    """Load Bronze Parquet keys into raw.<table_name> via COPY + ON CONFLICT DO NOTHING."""
+    parquet_keys = [k for k in keys if k and k.endswith(".parquet")]
+    if not parquet_keys:
+        logger.info("No Parquet files to load for raw.%s", table_name)
+        return {"rows_read": 0, "rows_inserted": 0}
+
+    col_list = ", ".join(columns)
+    tmp_table = f"tmp_{table_name}"
+    total_read = 0
+    total_inserted = 0
+
+    for key in parquet_keys:
+        df = storage.read_parquet(key).select(columns)
+        rows_read = df.height
+        total_read += rows_read
+        if rows_read == 0:
+            continue
+
+        with conn.transaction():
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"CREATE TEMP TABLE {tmp_table} "
+                    f"(LIKE raw.{table_name} INCLUDING DEFAULTS) ON COMMIT DROP;"
+                )
+                with cur.copy(f"COPY {tmp_table} ({col_list}) FROM STDIN") as copy:
+                    for row in df.iter_rows():
+                        copy.write_row(row)
+
+                cur.execute(
+                    f"INSERT INTO raw.{table_name} ({col_list}) "
+                    f"SELECT {col_list} FROM {tmp_table} "
+                    f"ON CONFLICT ({conflict_column}) DO NOTHING;"
+                )
+                inserted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                total_inserted += inserted
+
+        logger.info(
+            "Loaded %s -> raw.%s (rows_read=%d, rows_inserted=%d)",
+            key,
+            table_name,
+            rows_read,
+            inserted,
+        )
+
+    return {"rows_read": total_read, "rows_inserted": total_inserted}
 
 
-class SafeLoader(Reader, Scanner, Parser, Composer, SafeConstructor, Resolver):
-    def __init__(self, stream):
-        Reader.__init__(self, stream)
-        Scanner.__init__(self)
-        Parser.__init__(self)
-        Composer.__init__(self)
-        SafeConstructor.__init__(self)
-        Resolver.__init__(self)
+def load_bronze_to_raw(
+    opensky_keys: Sequence[str] | None = None,
+    metar_keys: Sequence[str] | None = None,
+    airports_keys: Sequence[str] | None = None,
+    settings: Settings | None = None,
+    storage: MinIOStorage | None = None,
+) -> dict[str, dict[str, int]]:
+    """Load Bronze Parquet objects from MinIO into PostgreSQL raw tables idempotently."""
+    cfg = settings or get_settings()
+    store = storage or MinIOStorage(cfg)
+
+    resolved_opensky = (
+        list(opensky_keys) if opensky_keys is not None else store.list_keys("bronze/opensky/")
+    )
+    resolved_metar = (
+        list(metar_keys) if metar_keys is not None else store.list_keys("bronze/metar/")
+    )
+    resolved_airports = (
+        list(airports_keys) if airports_keys is not None else store.list_keys("bronze/airports/")
+    )
+
+    with psycopg.connect(cfg.postgres_dsn) as conn:
+        ensure_raw_schema(conn)
+        results = {
+            "airports_reference": _load_keys_into_table(
+                conn,
+                store,
+                "airports_reference",
+                AIRPORTS_COLUMNS,
+                "airport_icao",
+                resolved_airports,
+            ),
+            "opensky_states": _load_keys_into_table(
+                conn, store, "opensky_states", OPENSKY_COLUMNS, "event_hash", resolved_opensky
+            ),
+            "metar_observations": _load_keys_into_table(
+                conn, store, "metar_observations", METAR_COLUMNS, "event_hash", resolved_metar
+            ),
+        }
+
+    logger.info("Raw warehouse load summary: %s", results)
+    return results
 
 
-class Loader(Reader, Scanner, Parser, Composer, Constructor, Resolver):
-    def __init__(self, stream):
-        Reader.__init__(self, stream)
-        Scanner.__init__(self)
-        Parser.__init__(self)
-        Composer.__init__(self)
-        Constructor.__init__(self)
-        Resolver.__init__(self)
-
-
-# UnsafeLoader is the same as Loader (which is and was always unsafe on
-# untrusted input). Use of either Loader or UnsafeLoader should be rare, since
-# FullLoad should be able to load almost all YAML safely. Loader is left intact
-# to ensure backwards compatibility.
-class UnsafeLoader(Reader, Scanner, Parser, Composer, Constructor, Resolver):
-    def __init__(self, stream):
-        Reader.__init__(self, stream)
-        Scanner.__init__(self)
-        Parser.__init__(self)
-        Composer.__init__(self)
-        Constructor.__init__(self)
-        Resolver.__init__(self)
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+    summary = load_bronze_to_raw()
+    print("Load summary:", summary)
