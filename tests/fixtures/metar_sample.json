@@ -1,0 +1,56 @@
+[
+  {
+    "icaoId": "WMKK",
+    "obsTime": 1764734400,
+    "temp": 29.0,
+    "wspd": 8,
+    "visib": "10+",
+    "fltCat": "VFR",
+    "rawOb": "WMKK 030400Z 14008KT 9999 FEW020 29/24 Q1010"
+  },
+  {
+    "icaoId": "WSSS",
+    "obsTime": 1764734400,
+    "temp": 30.0,
+    "wspd": 12,
+    "visib": 6.21,
+    "fltCat": "VFR",
+    "rawOb": "WSSS 030400Z 02012KT 9999 SCT018 30/25 Q1009"
+  },
+  {
+    "icaoId": "WMKP",
+    "obsTime": 1764734400,
+    "temp": 28.0,
+    "wspd": 16,
+    "visib": 3.5,
+    "fltCat": "MVFR",
+    "rawOb": "WMKP 030400Z 25016KT 5000 -RA BKN015 28/25 Q1008"
+  },
+  {
+    "icaoId": "WMSA",
+    "obsTime": 1764734400,
+    "temp": 29.5,
+    "wspd": 6,
+    "visib": 6.21,
+    "fltCat": "VFR",
+    "rawOb": "WMSA 030400Z 18006KT 9999 FEW018 29/24 Q1010"
+  },
+  {
+    "icaoId": "WMKK",
+    "obsTime": null,
+    "temp": 29.0,
+    "wspd": 5,
+    "visib": 6.0,
+    "fltCat": "VFR",
+    "rawOb": "WMKK MISSING OBSTIME"
+  },
+  {
+    "icaoId": "WSSS",
+    "obsTime": 1764734400,
+    "temp": 99.5,
+    "wspd": 10,
+    "visib": 6.0,
+    "fltCat": "VFR",
+    "rawOb": "WSSS IMPOSSIBLE TEMP"
+  }
+]
