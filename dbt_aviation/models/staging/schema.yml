@@ -1,0 +1,38 @@
+version: 2
+
+models:
+  - name: stg_opensky_states
+    description: "Cleaned ADS-B aircraft state vectors."
+    columns:
+      - name: event_hash
+        tests:
+          - not_null
+          - unique
+      - name: icao24
+        tests:
+          - not_null
+      - name: snapshot_ts_utc
+        tests:
+          - not_null
+
+  - name: stg_metar_observations
+    description: "Deduplicated hourly METAR observations (latest report per airport per hour)."
+    columns:
+      - name: event_hash
+        tests:
+          - not_null
+          - unique
+      - name: airport_icao
+        tests:
+          - not_null
+      - name: obs_hour_utc
+        tests:
+          - not_null
+
+  - name: stg_airports
+    description: "Standardized ICAO airports with target hub flag."
+    columns:
+      - name: airport_icao
+        tests:
+          - not_null
+          - unique

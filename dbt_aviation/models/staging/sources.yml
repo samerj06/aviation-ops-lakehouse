@@ -1,0 +1,19 @@
+version: 2
+
+sources:
+  - name: raw
+    schema: raw
+    loaded_at_field: ingested_at_utc
+    freshness:
+      warn_after: { count: 6, period: hour }
+      error_after: { count: 24, period: hour }
+    tables:
+      - name: opensky_states
+        description: "Raw live ADS-B aircraft state vectors loaded from Bronze Parquet."
+      - name: metar_observations
+        description: "Raw hourly METAR weather observations loaded from Bronze Parquet."
+      - name: airports_reference
+        description: "Global ICAO airport reference table from OurAirports."
+        freshness:
+          warn_after: { count: 7, period: day }
+          error_after: { count: 30, period: day }
