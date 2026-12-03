@@ -1,0 +1,24 @@
+# Virtual environments
+.venv/
+venv/
+
+# Local secrets & environment variables
+.env
+
+# Python caches & build artifacts
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+dist/
+build/
+
+# dbt artifacts
+dbt_aviation/target/
+dbt_aviation/dbt_packages/
+dbt_aviation/logs/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
