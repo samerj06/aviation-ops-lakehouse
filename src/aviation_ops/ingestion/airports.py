@@ -60,10 +60,18 @@ def ingest_airports(
 
     cleaned = (
         df.select(
-            pl.col("ident").cast(pl.String).str.strip_chars().str.to_uppercase().alias("airport_icao"),
+            pl.col("ident")
+            .cast(pl.String)
+            .str.strip_chars()
+            .str.to_uppercase()
+            .alias("airport_icao"),
             pl.col("name").cast(pl.String).str.strip_chars().alias("airport_name"),
             pl.col("type").cast(pl.String).str.strip_chars().alias("airport_type"),
-            pl.col("iso_country").cast(pl.String).str.strip_chars().str.to_uppercase().alias("iso_country"),
+            pl.col("iso_country")
+            .cast(pl.String)
+            .str.strip_chars()
+            .str.to_uppercase()
+            .alias("iso_country"),
             pl.col("municipality").cast(pl.String).str.strip_chars().alias("municipality"),
             pl.col("latitude_deg").cast(pl.Float64, strict=False),
             pl.col("longitude_deg").cast(pl.Float64, strict=False),

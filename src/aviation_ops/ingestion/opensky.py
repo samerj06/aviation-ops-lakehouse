@@ -65,7 +65,11 @@ def fetch_opensky_payload(settings: Settings) -> dict[str, Any]:
             except (httpx.HTTPStatusError, httpx.RequestError) as exc:
                 last_error = exc
                 status = getattr(getattr(exc, "response", None), "status_code", None)
-                if isinstance(exc, httpx.HTTPStatusError) and status not in (None, 429) and status < 500:
+                if (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and status not in (None, 429)
+                    and status < 500
+                ):
                     raise
                 logger.warning(
                     "OpenSky request attempt %d/%d failed (%s); retrying in %ds",
@@ -77,7 +81,9 @@ def fetch_opensky_payload(settings: Settings) -> dict[str, Any]:
                 if attempt < len(RETRY_DELAYS_SECONDS):
                     time.sleep(delay)
 
-    raise RuntimeError(f"OpenSky API failed after {len(RETRY_DELAYS_SECONDS)} attempts") from last_error
+    raise RuntimeError(
+        f"OpenSky API failed after {len(RETRY_DELAYS_SECONDS)} attempts"
+    ) from last_error
 
 
 def parse_opensky_payload(
