@@ -21,11 +21,11 @@ unit_tests:
           - {event_hash: "h09", icao24: "ac0002", snapshot_ts_utc: "2026-12-03 10:03:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 2970.0}
     expect:
       rows:
-        - {event_hash: "h01", flight_phase: "GROUND"}
-        - {event_hash: "h02", flight_phase: "CLIMB"}
-        - {event_hash: "h03", flight_phase: "DESCENT"}
-        - {event_hash: "h04", flight_phase: "CRUISE"}
-        - {event_hash: "h05", flight_phase: "CRUISE"}
+        - {event_hash: "h01", prev_altitude_m: null, flight_phase: "GROUND"}
+        - {event_hash: "h02", prev_altitude_m: 10.0, flight_phase: "CLIMB"}
+        - {event_hash: "h03", prev_altitude_m: 3000.0, flight_phase: "DESCENT"}
+        - {event_hash: "h04", prev_altitude_m: 2900.0, flight_phase: "CRUISE"}
+        - {event_hash: "h05", prev_altitude_m: 10000.0, flight_phase: "CRUISE"}
         - {event_hash: "h06", prev_altitude_m: null, flight_phase: "CRUISE"}
         - {event_hash: "h07", prev_altitude_m: 3000.0, flight_phase: "CLIMB"}
         - {event_hash: "h08", prev_altitude_m: 3050.0, flight_phase: "DESCENT"}
