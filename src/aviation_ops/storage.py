@@ -1,5 +1,6 @@
 import io
 import json
+from contextlib import closing
 from typing import Any
 
 import boto3
@@ -25,14 +26,14 @@ class MinIOStorage:
         )
 
     def write_parquet(self, df: pl.DataFrame, key: str) -> str:
-        """Serialize a Polars DataFrame to Parquet in memory and upload to MinIO."""
+        """Serialize a Polars DataFrame to Parquet in memory and stream upload to MinIO."""
         buffer = io.BytesIO()
         df.write_parquet(buffer)
         buffer.seek(0)
         self.client.put_object(
             Bucket=self.bucket,
             Key=key,
-            Body=buffer.getvalue(),
+            Body=buffer,
             ContentType="application/octet-stream",
         )
         return key
@@ -53,7 +54,8 @@ class MinIOStorage:
     def read_parquet(self, key: str) -> pl.DataFrame:
         """Download a Parquet object from MinIO and return a Polars DataFrame."""
         response = self.client.get_object(Bucket=self.bucket, Key=key)
-        raw_bytes = response["Body"].read()
+        with closing(response["Body"]) as body:
+            raw_bytes = body.read()
         return pl.read_parquet(io.BytesIO(raw_bytes))
 
     def list_keys(self, prefix: str) -> list[str]:

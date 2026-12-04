@@ -61,6 +61,12 @@ DDL_STATEMENTS: tuple[str, ...] = (
         ingested_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS raw._loaded_files (
+        s3_key TEXT PRIMARY KEY,
+        loaded_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    );
+    """,
 )
 
 OPENSKY_COLUMNS: tuple[str, ...] = (
@@ -113,6 +119,33 @@ def ensure_raw_schema(conn: psycopg.Connection) -> None:
                 cur.execute(stmt)
 
 
+def _get_loaded_keys(
+    conn: psycopg.Connection,
+    candidate_keys: Sequence[str],
+) -> set[str]:
+    """Return the subset of candidate S3 keys already recorded in raw._loaded_files."""
+    if not candidate_keys:
+        return set()
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT s3_key FROM raw._loaded_files WHERE s3_key = ANY(%s);",
+            (list(candidate_keys),),
+        )
+        return {row[0] for row in cur.fetchall()}
+
+
+def _build_conflict_clause(columns: Sequence[str], conflict_column: str, upsert: bool) -> str:
+    """Build ON CONFLICT DO NOTHING or DO UPDATE SET clause for raw table loads."""
+    if not upsert:
+        return f"ON CONFLICT ({conflict_column}) DO NOTHING"
+    update_columns = [col for col in columns if col != conflict_column]
+    set_assignments = ", ".join(f"{col} = EXCLUDED.{col}" for col in update_columns)
+    return (
+        f"ON CONFLICT ({conflict_column}) DO UPDATE SET "
+        f"{set_assignments}, ingested_at_utc = NOW()"
+    )
+
+
 def _load_keys_into_table(
     conn: psycopg.Connection,
     storage: MinIOStorage,
@@ -120,42 +153,66 @@ def _load_keys_into_table(
     columns: Sequence[str],
     conflict_column: str,
     keys: Sequence[str],
+    *,
+    upsert: bool = False,
+    force_reload: bool = False,
 ) -> dict[str, int]:
-    """Load Bronze Parquet keys into raw.<table_name> via COPY + ON CONFLICT DO NOTHING."""
+    """Load Bronze Parquet keys into raw.<table_name> atomically with raw._loaded_files ledger."""
     parquet_keys = [k for k in keys if k and k.endswith(".parquet")]
     if not parquet_keys:
         logger.info("No Parquet files to load for raw.%s", table_name)
-        return {"rows_read": 0, "rows_inserted": 0}
+        return {"rows_read": 0, "rows_inserted": 0, "files_skipped": 0}
+
+    already_loaded = set() if force_reload else _get_loaded_keys(conn, parquet_keys)
+    pending_keys = [k for k in parquet_keys if k not in already_loaded]
+    files_skipped = len(parquet_keys) - len(pending_keys)
+
+    if files_skipped:
+        logger.info(
+            "Skipping %d already-loaded Parquet file(s) for raw.%s",
+            files_skipped,
+            table_name,
+        )
+    if not pending_keys:
+        return {"rows_read": 0, "rows_inserted": 0, "files_skipped": files_skipped}
 
     col_list = ", ".join(columns)
+    conflict_clause = _build_conflict_clause(columns, conflict_column, upsert=upsert)
     tmp_table = f"tmp_{table_name}"
     total_read = 0
     total_inserted = 0
 
-    for key in parquet_keys:
+    for key in pending_keys:
         df = storage.read_parquet(key).select(columns)
         rows_read = df.height
         total_read += rows_read
-        if rows_read == 0:
-            continue
 
         with conn.transaction():
             with conn.cursor() as cur:
-                cur.execute(
-                    f"CREATE TEMP TABLE {tmp_table} "
-                    f"(LIKE raw.{table_name} INCLUDING DEFAULTS) ON COMMIT DROP;"
-                )
-                with cur.copy(f"COPY {tmp_table} ({col_list}) FROM STDIN") as copy:
-                    for row in df.iter_rows():
-                        copy.write_row(row)
+                inserted = 0
+                if rows_read > 0:
+                    cur.execute(
+                        f"CREATE TEMP TABLE {tmp_table} "
+                        f"(LIKE raw.{table_name} INCLUDING DEFAULTS) ON COMMIT DROP;"
+                    )
+                    with cur.copy(f"COPY {tmp_table} ({col_list}) FROM STDIN") as copy:
+                        for row in df.iter_rows():
+                            copy.write_row(row)
+
+                    cur.execute(
+                        f"INSERT INTO raw.{table_name} ({col_list}) "
+                        f"SELECT {col_list} FROM {tmp_table} "
+                        f"{conflict_clause};"
+                    )
+                    inserted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
+                    total_inserted += inserted
 
                 cur.execute(
-                    f"INSERT INTO raw.{table_name} ({col_list}) "
-                    f"SELECT {col_list} FROM {tmp_table} "
-                    f"ON CONFLICT ({conflict_column}) DO NOTHING;"
+                    "INSERT INTO raw._loaded_files (s3_key, loaded_at_utc) "
+                    "VALUES (%s, NOW()) "
+                    "ON CONFLICT (s3_key) DO UPDATE SET loaded_at_utc = EXCLUDED.loaded_at_utc;",
+                    (key,),
                 )
-                inserted = cur.rowcount if cur.rowcount and cur.rowcount > 0 else 0
-                total_inserted += inserted
 
         logger.info(
             "Loaded %s -> raw.%s (rows_read=%d, rows_inserted=%d)",
@@ -165,7 +222,11 @@ def _load_keys_into_table(
             inserted,
         )
 
-    return {"rows_read": total_read, "rows_inserted": total_inserted}
+    return {
+        "rows_read": total_read,
+        "rows_inserted": total_inserted,
+        "files_skipped": files_skipped,
+    }
 
 
 def load_bronze_to_raw(
@@ -199,12 +260,24 @@ def load_bronze_to_raw(
                 AIRPORTS_COLUMNS,
                 "airport_icao",
                 resolved_airports,
+                upsert=True,
+                force_reload=airports_keys is not None,
             ),
             "opensky_states": _load_keys_into_table(
-                conn, store, "opensky_states", OPENSKY_COLUMNS, "event_hash", resolved_opensky
+                conn,
+                store,
+                "opensky_states",
+                OPENSKY_COLUMNS,
+                "event_hash",
+                resolved_opensky,
             ),
             "metar_observations": _load_keys_into_table(
-                conn, store, "metar_observations", METAR_COLUMNS, "event_hash", resolved_metar
+                conn,
+                store,
+                "metar_observations",
+                METAR_COLUMNS,
+                "event_hash",
+                resolved_metar,
             ),
         }
 
