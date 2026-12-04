@@ -6,12 +6,6 @@ import streamlit as st
 
 from aviation_ops.config import get_settings
 
-st.set_page_config(
-    page_title="Live Aviation Operations & Flight Delay Lakehouse",
-    page_icon="✈️",
-    layout="wide",
-)
-
 PHASE_COLORS = {
     "GROUND": "#6c757d",
     "CLIMB": "#2ca02c",
@@ -30,7 +24,7 @@ def _query_polars(sql: str) -> pl.DataFrame:
             rows = cur.fetchall()
     if not rows:
         return pl.DataFrame(schema=columns)
-    return pl.DataFrame(rows, schema=columns, orient="row")
+    return pl.DataFrame(rows, schema=columns, orient="row", infer_schema_length=None)
 
 
 @st.cache_data(ttl=60)
@@ -163,7 +157,33 @@ def _compute_map_center(
     }
 
 
+def _count_adverse_hubs(congestion_view: pl.DataFrame) -> int:
+    """Count hubs whose latest observed (non-null) weather hour is flagged adverse."""
+    if congestion_view.height == 0:
+        return 0
+    observed = congestion_view.filter(pl.col("is_adverse_weather").is_not_null())
+    if observed.height == 0:
+        return 0
+    return (
+        observed.group_by("airport_icao")
+        .agg(
+            pl.col("is_adverse_weather")
+            .cast(pl.Boolean)
+            .sort_by("obs_hour_utc")
+            .last()
+            .alias("adverse")
+        )
+        .filter(pl.col("adverse").eq(True))
+        .height
+    )
+
+
 def main() -> None:
+    st.set_page_config(
+        page_title="Live Aviation Operations & Flight Delay Lakehouse",
+        page_icon="✈️",
+        layout="wide",
+    )
     settings = get_settings()
     hubs_label = ", ".join(settings.target_hub_list) if settings.target_hub_list else "All Hubs"
     st.title("✈️ Live Aviation Operations & Flight Delay Lakehouse")
@@ -178,10 +198,20 @@ def main() -> None:
             st.cache_data.clear()
             st.rerun()
 
-    telemetry_df = load_latest_telemetry()
-    hubs_df = load_target_hubs()
-    congestion_df = load_hub_congestion()
-    weather_df = load_latest_weather()
+    try:
+        telemetry_df = load_latest_telemetry()
+        hubs_df = load_target_hubs()
+        congestion_df = load_hub_congestion()
+        weather_df = load_latest_weather()
+    except psycopg.Error as exc:
+        st.error(
+            "Unable to query PostgreSQL `marts.*` tables. Ensure Docker services are running "
+            "(`docker compose up -d --wait`) and the pipeline has built the warehouse "
+            "(`python -m aviation_ops.orchestration.flows`).\n\n"
+            f"Database error: `{exc}`"
+        )
+        st.stop()
+        return
 
     all_hubs = hubs_df["airport_icao"].to_list() if hubs_df.height > 0 else []
     with st.sidebar:
@@ -208,14 +238,7 @@ def main() -> None:
         if telemetry_view.height > 0
         else "N/A"
     )
-    adverse_count = (
-        congestion_view.group_by("airport_icao")
-        .agg(pl.col("is_adverse_weather").cast(pl.Boolean).last().alias("adverse"))
-        .filter(pl.col("adverse").eq(True))
-        .height
-        if congestion_view.height > 0
-        else 0
-    )
+    adverse_count = _count_adverse_hubs(congestion_view)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Tracked Aircraft (Latest)", telemetry_view.height)

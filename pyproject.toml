@@ -18,8 +18,8 @@ dependencies = [
     "psycopg[binary]",
     "prefect>=3.0",
     "dbt-postgres>=1.8",
-    "streamlit",
-    "plotly",
+    "streamlit>=1.50",
+    "plotly>=5.24",
 ]
 
 [project.optional-dependencies]
