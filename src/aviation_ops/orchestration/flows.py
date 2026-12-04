@@ -63,6 +63,7 @@ def task_run_dbt_build() -> None:
             "POSTGRES_DB": settings.postgres_db,
             "POSTGRES_USER": settings.postgres_user,
             "POSTGRES_PASSWORD": settings.postgres_password,
+            "TARGET_HUBS": ",".join(settings.target_hub_list),
         }
     )
 

@@ -141,10 +141,34 @@ def load_latest_weather() -> pl.DataFrame:
     )
 
 
+def _compute_map_center(
+    hubs_view: pl.DataFrame,
+    telemetry_view: pl.DataFrame,
+) -> dict[str, float]:
+    """Compute map center dynamically from active hubs, telemetry, or configured bbox."""
+    if hubs_view.height > 0:
+        return {
+            "lat": float(hubs_view["latitude_deg"].mean()),
+            "lon": float(hubs_view["longitude_deg"].mean()),
+        }
+    if telemetry_view.height > 0:
+        return {
+            "lat": float(telemetry_view["latitude_deg"].mean()),
+            "lon": float(telemetry_view["longitude_deg"].mean()),
+        }
+    settings = get_settings()
+    return {
+        "lat": (settings.airspace_lamin + settings.airspace_lamax) / 2.0,
+        "lon": (settings.airspace_lomin + settings.airspace_lomax) / 2.0,
+    }
+
+
 def main() -> None:
+    settings = get_settings()
+    hubs_label = ", ".join(settings.target_hub_list) if settings.target_hub_list else "All Hubs"
     st.title("✈️ Live Aviation Operations & Flight Delay Lakehouse")
     st.caption(
-        "Southeast Asia / Malaysia–Singapore Corridor (WMKK, WSSS, WMKP, WMSA) — "
+        f"Monitored Target Hubs ({hubs_label}) — "
         "Powered exclusively by modeled PostgreSQL `marts.*` tables."
     )
 
@@ -221,7 +245,7 @@ def main() -> None:
                 "longitude_deg": False,
             },
             zoom=5.5,
-            center={"lat": 3.4, "lon": 102.0},
+            center=_compute_map_center(hubs_view, telemetry_view),
             map_style="open-street-map",
             height=480,
         )

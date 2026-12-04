@@ -18,14 +18,25 @@ def _render_dbt_sql_for_sqlite(
     *,
     is_incremental: bool = False,
     this_table: str = "existing_target",
+    env_vars: dict[str, str] | None = None,
 ) -> str:
     """Compile a dbt Jinja SQL model and transpile Postgres SQL -> SQLite for execution."""
     raw_sql = sql_path.read_text(encoding="utf-8")
+    env_map = env_vars or {}
+
+    def _env_var(name: str, default: str | None = None) -> str:
+        if name in env_map:
+            return env_map[name]
+        if default is not None:
+            return default
+        raise KeyError(name)
+
     pg_sql = Template(raw_sql).render(
         config=lambda **_: "",
         is_incremental=lambda: is_incremental,
         ref=lambda name: name,
         source=lambda _schema, table: table,
+        env_var=_env_var,
         this=this_table,
     )
     ast = sqlglot.parse_one(pg_sql, read="postgres")
@@ -650,3 +661,116 @@ def test_marts_models_declare_merge_and_query_indexes() -> None:
         sql = model_path.read_text(encoding="utf-8")
         for fragment in fragments:
             assert fragment in sql, f"Missing index config {fragment} in {model_path.name}"
+
+
+def test_stg_airports_sql_drives_target_hubs_from_env_var() -> None:
+    """Execute actual stg_airports.sql with default and custom TARGET_HUBS env vars."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE airports_reference (
+            airport_icao TEXT,
+            airport_name TEXT,
+            airport_type TEXT,
+            iso_country TEXT,
+            municipality TEXT,
+            latitude_deg REAL,
+            longitude_deg REAL,
+            elevation_ft REAL,
+            ingested_at_utc TEXT
+        )
+        """
+    )
+    conn.executemany(
+        "INSERT INTO airports_reference VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        [
+            (
+                "WMKK",
+                "KLIA",
+                "large_airport",
+                "MY",
+                "Sepang",
+                2.7456,
+                101.7099,
+                69.0,
+                "2026-12-03",
+            ),
+            (
+                "WSSS",
+                "Changi",
+                "large_airport",
+                "SG",
+                "Singapore",
+                1.3644,
+                103.9915,
+                22.0,
+                "2026-12-03",
+            ),
+            (
+                "EGLL",
+                "Heathrow",
+                "large_airport",
+                "GB",
+                "London",
+                51.47,
+                -0.4543,
+                83.0,
+                "2026-12-03",
+            ),
+            (
+                "LFPG",
+                "CDG",
+                "large_airport",
+                "FR",
+                "Paris",
+                49.0097,
+                2.5479,
+                392.0,
+                "2026-12-03",
+            ),
+        ],
+    )
+
+    default_sql = _render_dbt_sql_for_sqlite(DBT_STAGING_DIR / "stg_airports.sql")
+    default_rows = {r["airport_icao"]: r["is_target_hub"] for r in conn.execute(default_sql)}
+    assert default_rows == {"WMKK": 1, "WSSS": 1, "EGLL": 0, "LFPG": 0}
+
+    eu_sql = _render_dbt_sql_for_sqlite(
+        DBT_STAGING_DIR / "stg_airports.sql",
+        env_vars={"TARGET_HUBS": " egll, lfpg , "},
+    )
+    eu_rows = {r["airport_icao"]: r["is_target_hub"] for r in conn.execute(eu_sql)}
+    assert eu_rows == {"WMKK": 0, "WSSS": 0, "EGLL": 1, "LFPG": 1}
+
+
+def test_task_run_dbt_build_passes_target_hubs_env(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from unittest.mock import MagicMock
+
+    monkeypatch.setenv("PREFECT_HOME", str(tmp_path))
+    monkeypatch.setenv("PREFECT_PROFILES_PATH", str(tmp_path / "profiles.toml"))
+
+    from aviation_ops.config import Settings
+    from aviation_ops.orchestration import flows
+
+    custom_settings = Settings(target_hubs="egll, lfpg")
+    monkeypatch.setattr(flows, "get_settings", lambda: custom_settings)
+
+    captured: dict[str, Any] = {}
+
+    def _fake_run(cmd: list[str], **kwargs: Any) -> MagicMock:
+        captured["cmd"] = cmd
+        captured["env"] = kwargs["env"]
+        result = MagicMock()
+        result.returncode = 0
+        result.stdout = "OK"
+        result.stderr = ""
+        return result
+
+    monkeypatch.setattr(flows.subprocess, "run", _fake_run)
+    flows.task_run_dbt_build.fn()
+
+    assert captured["env"]["TARGET_HUBS"] == "EGLL,LFPG"
