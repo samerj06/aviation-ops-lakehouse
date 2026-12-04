@@ -774,3 +774,35 @@ def test_task_run_dbt_build_passes_target_hubs_env(
     flows.task_run_dbt_build.fn()
 
     assert captured["env"]["TARGET_HUBS"] == "EGLL,LFPG"
+
+
+def test_fct_weather_hourly_2h_lookback_and_dim_aircraft_tie_breaker_sql() -> None:
+    """Verify 2-hour late-METAR lookback in fct_weather_hourly and tie-breaker in dim_aircraft."""
+    weather_sql = (DBT_MARTS_DIR / "fct_weather_hourly.sql").read_text(encoding="utf-8").lower()
+    assert "interval '2 hours'" in weather_sql
+    assert "obs_hour_utc >=" in weather_sql
+
+    # Execute actual dim_aircraft.sql with two same-timestamp pings for tie-break check
+    dim_sql = _render_dbt_sql_for_sqlite(DBT_MARTS_DIR / "dim_aircraft.sql")
+    conn = _create_staging_db(
+        opensky_rows=[
+            {
+                "event_hash": "hash_a",
+                "icao24": "7500a1",
+                "callsign": "MAS100",
+                "origin_country": "Malaysia",
+                "snapshot_ts_utc": "2026-12-03 10:00:00",
+            },
+            {
+                "event_hash": "hash_z",
+                "icao24": "7500a1",
+                "callsign": "MAS999",
+                "origin_country": "Singapore",
+                "snapshot_ts_utc": "2026-12-03 10:00:00",
+            },
+        ]
+    )
+    row = dict(conn.execute(dim_sql).fetchone())
+    # event_hash DESC deterministically selects hash_z over hash_a on identical snapshot_ts_utc
+    assert row["origin_country"] == "Singapore"
+    assert row["latest_callsign"] == "MAS999"

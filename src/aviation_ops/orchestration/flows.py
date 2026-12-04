@@ -64,9 +64,8 @@ def task_load_bronze_to_postgres(
     )
 
 
-@task(retries=0)
-def task_run_dbt_build() -> None:
-    """Execute dbt build (staging -> intermediate -> marts + all tests) with fail-fast semantics."""
+def _run_dbt_command(args: list[str], *, check: bool = True) -> subprocess.CompletedProcess[str]:
+    """Run a dbt CLI subcommand in the configured dbt project directory."""
     settings = get_settings()
     dbt_dir = settings.resolved_dbt_project_dir
     if not dbt_dir.is_dir():
@@ -89,7 +88,7 @@ def task_run_dbt_build() -> None:
 
     dbt_bin = shutil.which("dbt") or str(Path(sys.executable).parent / "dbt")
     result = subprocess.run(
-        [dbt_bin, "build", "--profiles-dir", "."],
+        [dbt_bin, *args, "--profiles-dir", "."],
         cwd=str(dbt_dir),
         env=env,
         capture_output=True,
@@ -99,7 +98,28 @@ def task_run_dbt_build() -> None:
     print(result.stdout)
     if result.returncode != 0:
         print(result.stderr)
-        result.check_returncode()
+        if check:
+            result.check_returncode()
+    return result
+
+
+@task(retries=0)
+def task_run_dbt_source_freshness() -> bool:
+    """Check raw.* source freshness SLAs defined in sources.yml without blocking partial builds."""
+    result = _run_dbt_command(["source", "freshness"], check=False)
+    if result.returncode != 0:
+        print(
+            "WARNING: dbt source freshness reported stale source SLA(s) "
+            f"(exit code {result.returncode}); continuing to dbt build."
+        )
+        return False
+    return True
+
+
+@task(retries=0)
+def task_run_dbt_build() -> None:
+    """Execute dbt build (staging -> intermediate -> marts + all tests) with fail-fast semantics."""
+    _run_dbt_command(["build"], check=True)
 
 
 @flow(
@@ -163,6 +183,7 @@ def aviation_ops_pipeline(refresh_airports: bool = False) -> dict[str, Any]:
     )
     print(f"Postgres raw load summary: {load_summary}")
 
+    freshness_ok = task_run_dbt_source_freshness()
     task_run_dbt_build()
     print("Aviation ops pipeline completed cleanly!")
     return {
@@ -170,6 +191,7 @@ def aviation_ops_pipeline(refresh_airports: bool = False) -> dict[str, Any]:
         "opensky_key": opensky_key,
         "metar_key": metar_key,
         "load_summary": load_summary,
+        "source_freshness_ok": freshness_ok,
         "errors": errors,
     }
 

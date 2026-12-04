@@ -106,7 +106,7 @@ make dbt-test
    - **AviationWeather METAR:** Rejects observations missing `icaoId` or `obsTime`, or with `temp_c` outside `[-90, 65]` °C. Normalizes string visibilities such as `"10+"` to floats.
 2. **Dead-Letter Quarantine (Non-Blocking):** Malformed rows never crash valid records in the same batch. Every rejected record is written to `s3://aviation-lake/quarantine/{source}/year=YYYY/month=MM/day=DD/batch_{batch_id}.jsonl` with `batch_id`, `rejected_at_utc`, `error_reason`, and `raw_payload`.
 3. **SHA-256 Idempotency:** Every raw event receives a deterministic 64-char SHA-256 `event_hash` computed from canonicalized lowercase/trimmed keys. Loading into PostgreSQL uses `COPY ... FROM STDIN` into a temp table followed by `INSERT ... ON CONFLICT (event_hash) DO NOTHING` inside a single transaction — re-running on identical Parquet files inserts `0` duplicates.
-4. **dbt Warehouse Tests (33 Automated Checks):** Primary key `not_null` & `unique`, foreign key `relationships` to `dim_airports` and `dim_aircraft`, `accepted_values` on `flight_phase` and `flight_category`, plus custom singular test `assert_valid_hub_distances.sql`.
+4. **dbt Warehouse Tests (36 Data Tests + 5 Native Unit Tests):** Primary key `not_null` & `unique`, foreign key `relationships` to `dim_airports` and `dim_aircraft`, `accepted_values` on `flight_phase` and `flight_category`, singular grain/bounds checks (`assert_valid_hub_distances.sql`, `assert_unique_congestion_grain.sql`, `assert_unique_telemetry_grain.sql`, `assert_valid_physical_bounds.sql`), `dbt source freshness` SLAs, and native dbt 1.8+ SQL `unit_tests`.
 
 ---
 

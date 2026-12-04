@@ -3,7 +3,7 @@ ifneq (,$(wildcard ./.env))
     export
 endif
 
-.PHONY: up down run dbt-build dbt-test test lint dashboard
+.PHONY: up down run dbt-build dbt-test dbt-freshness test lint dashboard
 
 up:
 	docker compose up -d --wait
@@ -19,6 +19,9 @@ dbt-build:
 
 dbt-test:
 	cd dbt_aviation && dbt test --profiles-dir .
+
+dbt-freshness:
+	cd dbt_aviation && dbt source freshness --profiles-dir .
 
 test:
 	pytest -v

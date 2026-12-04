@@ -28,19 +28,22 @@ models:
         tests:
           - not_null
           - relationships:
-              to: ref('dim_aircraft')
-              field: icao24
+              arguments:
+                to: ref('dim_aircraft')
+                field: icao24
       - name: nearest_hub_icao
         tests:
           - not_null
           - relationships:
-              to: ref('dim_airports')
-              field: airport_icao
+              arguments:
+                to: ref('dim_airports')
+                field: airport_icao
       - name: flight_phase
         tests:
           - not_null
           - accepted_values:
-              values: ["GROUND", "CLIMB", "CRUISE", "DESCENT"]
+              arguments:
+                values: ["GROUND", "CLIMB", "CRUISE", "DESCENT"]
 
   - name: fct_weather_hourly
     description: "Incremental hourly METAR weather fact table (1 row per airport per hour)."
@@ -53,13 +56,15 @@ models:
         tests:
           - not_null
           - relationships:
-              to: ref('dim_airports')
-              field: airport_icao
+              arguments:
+                to: ref('dim_airports')
+                field: airport_icao
       - name: flight_category
         tests:
           - not_null
           - accepted_values:
-              values: ["VFR", "MVFR", "IFR", "LIFR", "UNKNOWN"]
+              arguments:
+                values: ["VFR", "MVFR", "IFR", "LIFR", "UNKNOWN"]
 
   - name: mart_hub_congestion_hourly
     description: "Hourly hub airspace congestion & weather-impact KPI mart."
@@ -68,8 +73,9 @@ models:
         tests:
           - not_null
           - relationships:
-              to: ref('dim_airports')
-              field: airport_icao
+              arguments:
+                to: ref('dim_airports')
+                field: airport_icao
       - name: obs_hour_utc
         tests:
           - not_null

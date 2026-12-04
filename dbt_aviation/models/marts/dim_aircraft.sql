@@ -16,7 +16,7 @@ latest_meta as (
         origin_country,
         row_number() over (
             partition by icao24
-            order by snapshot_ts_utc desc
+            order by snapshot_ts_utc desc, event_hash desc
         ) as rn
     from telemetry
 ),
@@ -27,7 +27,7 @@ latest_callsign as (
         callsign,
         row_number() over (
             partition by icao24
-            order by snapshot_ts_utc desc
+            order by snapshot_ts_utc desc, event_hash desc
         ) as rn
     from telemetry
     where callsign is not null

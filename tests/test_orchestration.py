@@ -49,6 +49,7 @@ def test_task_retry_policies_prevent_amplification_and_deterministic_dbt_retries
     assert flows.task_ingest_airports.retries == 0
     assert flows.task_ingest_opensky.retries == 0
     assert flows.task_ingest_metar.retries == 0
+    assert flows.task_run_dbt_source_freshness.retries == 0
     assert flows.task_run_dbt_build.retries == 0
     assert flows.task_load_bronze_to_postgres.retries == 2
 
@@ -97,12 +98,17 @@ def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
         captured_load.update(kwargs)
         return {"metar_observations": {"rows_read": 4, "rows_inserted": 4}}
 
-    dbt_called = {"count": 0}
+    dbt_calls: list[str] = []
     monkeypatch.setattr(flows, "task_load_bronze_to_postgres", _fake_load)
     monkeypatch.setattr(
         flows,
+        "task_run_dbt_source_freshness",
+        lambda: (dbt_calls.append("freshness") or True),
+    )
+    monkeypatch.setattr(
+        flows,
         "task_run_dbt_build",
-        lambda: dbt_called.__setitem__("count", dbt_called["count"] + 1),
+        lambda: dbt_calls.append("build"),
     )
 
     result = flows.aviation_ops_pipeline.fn(refresh_airports=False)
@@ -114,7 +120,8 @@ def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
         "metar_key": "bronze/metar/year=2026/metar_1.parquet",
         "airports_key": None,
     }
-    assert dbt_called["count"] == 1
+    assert dbt_calls == ["freshness", "build"]
+    assert result["source_freshness_ok"] is True
     assert result["opensky_key"] is None
     assert result["metar_key"] == "bronze/metar/year=2026/metar_1.parquet"
     assert "opensky" in result["errors"]
@@ -153,6 +160,7 @@ def test_pipeline_reloads_existing_airports_when_postgres_table_is_empty(
         "task_load_bronze_to_postgres",
         lambda **kwargs: captured_load.update(kwargs) or {},
     )
+    monkeypatch.setattr(flows, "task_run_dbt_source_freshness", lambda: True)
     monkeypatch.setattr(flows, "task_run_dbt_build", lambda: None)
 
     result = flows.aviation_ops_pipeline.fn(refresh_airports=False)
