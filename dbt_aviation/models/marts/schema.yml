@@ -59,7 +59,7 @@ models:
         tests:
           - not_null
           - accepted_values:
-              values: ["VFR", "MVFR", "IFR", "LIFR"]
+              values: ["VFR", "MVFR", "IFR", "LIFR", "UNKNOWN"]
 
   - name: mart_hub_congestion_hourly
     description: "Hourly hub airspace congestion & weather-impact KPI mart."
@@ -76,3 +76,32 @@ models:
       - name: unique_aircraft_count
         tests:
           - not_null
+
+unit_tests:
+  - name: test_hub_congestion_missing_weather_is_null_sql
+    description: "Verify missing METAR rows and empty UNKNOWN METAR rows produce is_adverse_weather = null instead of false."
+    model: mart_hub_congestion_hourly
+    given:
+      - input: ref('fct_aircraft_telemetry')
+        rows:
+          - {icao24: "ac01", nearest_hub_icao: "WMKK", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "DESCENT", velocity_ms: 80.0, distance_to_hub_km: 12.0}
+          - {icao24: "ac02", nearest_hub_icao: "WSSS", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "CRUISE", velocity_ms: 210.0, distance_to_hub_km: 20.0}
+          - {icao24: "ac03", nearest_hub_icao: "WMKP", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "CLIMB", velocity_ms: 140.0, distance_to_hub_km: 15.0}
+          - {icao24: "ac04", nearest_hub_icao: "WMSA", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "GROUND", velocity_ms: 5.0, distance_to_hub_km: 1.0}
+      - input: ref('fct_weather_hourly')
+        rows:
+          - {airport_icao: "WSSS", obs_hour_utc: "2026-12-03 10:00:00+00", flight_category: "UNKNOWN", wind_speed_kt: null, visibility_sm: null}
+          - {airport_icao: "WMKP", obs_hour_utc: "2026-12-03 10:00:00+00", flight_category: "IFR", wind_speed_kt: 5.0, visibility_sm: 2.0}
+          - {airport_icao: "WMSA", obs_hour_utc: "2026-12-03 10:00:00+00", flight_category: "VFR", wind_speed_kt: 6.0, visibility_sm: 10.0}
+      - input: ref('dim_airports')
+        rows:
+          - {airport_icao: "WMKK", airport_name: "Kuala Lumpur Intl"}
+          - {airport_icao: "WSSS", airport_name: "Singapore Changi"}
+          - {airport_icao: "WMKP", airport_name: "Penang Intl"}
+          - {airport_icao: "WMSA", airport_name: "Sultan Abdul Aziz Shah"}
+    expect:
+      rows:
+        - {airport_icao: "WMKK", unique_aircraft_count: 1, is_adverse_weather: null}
+        - {airport_icao: "WSSS", unique_aircraft_count: 1, is_adverse_weather: null}
+        - {airport_icao: "WMKP", unique_aircraft_count: 1, is_adverse_weather: true}
+        - {airport_icao: "WMSA", unique_aircraft_count: 1, is_adverse_weather: false}

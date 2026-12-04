@@ -36,3 +36,27 @@ models:
         tests:
           - not_null
           - unique
+
+unit_tests:
+  - name: test_metar_missing_visibility_emits_unknown_sql
+    description: "Verify missing flight_category + missing visibility_sm emits 'UNKNOWN' rather than fabricating 'VFR'."
+    model: stg_metar_observations
+    given:
+      - input: source('raw', 'metar_observations')
+        rows:
+          - {event_hash: "m1", icao_id: "WMKK", obs_time_utc: "2026-12-03 01:00:00+00", flight_category: null, visibility_sm: null, raw_metar: "WMKK 030100Z", ingested_at_utc: "2026-12-03 01:05:00+00"}
+          - {event_hash: "m2", icao_id: "WMKK", obs_time_utc: "2026-12-03 02:00:00+00", flight_category: "   ", visibility_sm: null, raw_metar: "WMKK 030200Z", ingested_at_utc: "2026-12-03 02:05:00+00"}
+          - {event_hash: "m3", icao_id: "WMKK", obs_time_utc: "2026-12-03 03:00:00+00", flight_category: null, visibility_sm: 0.5, raw_metar: "WMKK 030300Z", ingested_at_utc: "2026-12-03 03:05:00+00"}
+          - {event_hash: "m4", icao_id: "WMKK", obs_time_utc: "2026-12-03 04:00:00+00", flight_category: null, visibility_sm: 2.0, raw_metar: "WMKK 030400Z", ingested_at_utc: "2026-12-03 04:05:00+00"}
+          - {event_hash: "m5", icao_id: "WMKK", obs_time_utc: "2026-12-03 05:00:00+00", flight_category: null, visibility_sm: 4.0, raw_metar: "WMKK 030500Z", ingested_at_utc: "2026-12-03 05:05:00+00"}
+          - {event_hash: "m6", icao_id: "WMKK", obs_time_utc: "2026-12-03 06:00:00+00", flight_category: null, visibility_sm: 10.0, raw_metar: "WMKK 030600Z", ingested_at_utc: "2026-12-03 06:05:00+00"}
+          - {event_hash: "m7", icao_id: "WMKK", obs_time_utc: "2026-12-03 07:00:00+00", flight_category: "ifr", visibility_sm: 10.0, raw_metar: "WMKK 030700Z", ingested_at_utc: "2026-12-03 07:05:00+00"}
+    expect:
+      rows:
+        - {event_hash: "m1", flight_category: "UNKNOWN"}
+        - {event_hash: "m2", flight_category: "UNKNOWN"}
+        - {event_hash: "m3", flight_category: "LIFR"}
+        - {event_hash: "m4", flight_category: "IFR"}
+        - {event_hash: "m5", flight_category: "MVFR"}
+        - {event_hash: "m6", flight_category: "VFR"}
+        - {event_hash: "m7", flight_category: "IFR"}

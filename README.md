@@ -50,7 +50,7 @@ flowchart TD
 | `marts.dim_airports` | `table` | 1 row per airport ICAO code | `airport_icao` (PK), `airport_name`, `iso_country`, `latitude_deg`, `longitude_deg`, `elevation_ft`, `is_target_hub` |
 | `marts.dim_aircraft` | `table` | 1 row per unique transponder `icao24` | `icao24` (PK), `origin_country`, `latest_callsign`, `first_seen_utc`, `last_seen_utc` |
 | `marts.fct_aircraft_telemetry` | `incremental` (`merge`) | 1 row per `(icao24, snapshot_ts_utc)` | `telemetry_sk` (PK), `icao24` (FK), `nearest_hub_icao` (FK), `altitude_m`, `velocity_ms`, `vertical_rate_ms`, `on_ground`, `flight_phase` (`GROUND`, `CLIMB`, `CRUISE`, `DESCENT`), `distance_to_hub_km` |
-| `marts.fct_weather_hourly` | `incremental` (`merge`) | 1 row per `(airport_icao, obs_hour_utc)` | `weather_sk` (PK), `airport_icao` (FK), `temp_c`, `wind_speed_kt`, `visibility_sm`, `flight_category` (`VFR`, `MVFR`, `IFR`, `LIFR`), `raw_metar` |
+| `marts.fct_weather_hourly` | `incremental` (`merge`) | 1 row per `(airport_icao, obs_hour_utc)` | `weather_sk` (PK), `airport_icao` (FK), `temp_c`, `wind_speed_kt`, `visibility_sm`, `flight_category` (`VFR`, `MVFR`, `IFR`, `LIFR`, `UNKNOWN`), `raw_metar` |
 | `marts.mart_hub_congestion_hourly` | `table` | 1 row per `(airport_icao, obs_hour_utc)` | Joins `fct_aircraft_telemetry` (`distance_to_hub_km <= 50`) + `fct_weather_hourly`: `unique_aircraft_count`, `descending_count`, `climbing_count`, `cruising_count`, `ground_count`, `avg_approach_speed_ms`, `flight_category`, `is_adverse_weather` |
 
 ---

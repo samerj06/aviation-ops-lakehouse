@@ -41,12 +41,18 @@ select
     w.wind_speed_kt,
     w.visibility_sm,
     w.flight_category,
-    coalesce(
-        w.flight_category in ('MVFR', 'IFR', 'LIFR')
-        or w.wind_speed_kt >= 15.0
-        or w.visibility_sm < 5.0,
-        false
-    ) as is_adverse_weather
+    case
+        when w.airport_icao is null then null
+        when w.flight_category in ('MVFR', 'IFR', 'LIFR')
+          or w.wind_speed_kt >= 15.0
+          or w.visibility_sm < 5.0
+            then true
+        when w.flight_category = 'UNKNOWN'
+          and w.wind_speed_kt is null
+          and w.visibility_sm is null
+            then null
+        else false
+    end as is_adverse_weather
 from hub_traffic as t
 full outer join weather as w
     on t.airport_icao = w.airport_icao

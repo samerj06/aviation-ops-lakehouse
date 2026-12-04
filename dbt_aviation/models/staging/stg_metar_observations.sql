@@ -12,10 +12,13 @@ normalized as (
         temp_c::double precision as temp_c,
         wind_speed_kt::double precision as wind_speed_kt,
         visibility_sm::double precision as visibility_sm,
+        -- Emit 'UNKNOWN' rather than fabricating 'VFR' when both flight_category and
+        -- visibility_sm are absent. Note: visibility_sm thresholds are a visibility-only
+        -- fallback when upstream fltCat is missing (cloud ceilings are not parsed here).
         coalesce(
             nullif(upper(trim(flight_category)), ''),
             case
-                when visibility_sm is null then 'VFR'
+                when visibility_sm is null then 'UNKNOWN'
                 when visibility_sm < 1.0 then 'LIFR'
                 when visibility_sm < 3.0 then 'IFR'
                 when visibility_sm <= 5.0 then 'MVFR'

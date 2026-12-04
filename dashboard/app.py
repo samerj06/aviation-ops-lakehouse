@@ -188,8 +188,8 @@ def main() -> None:
     )
     adverse_count = (
         congestion_view.group_by("airport_icao")
-        .agg(pl.col("is_adverse_weather").last().alias("adverse"))
-        .filter(pl.col("adverse"))
+        .agg(pl.col("is_adverse_weather").cast(pl.Boolean).last().alias("adverse"))
+        .filter(pl.col("adverse").eq(True))
         .height
         if congestion_view.height > 0
         else 0

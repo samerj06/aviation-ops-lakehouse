@@ -5,8 +5,10 @@ from typing import Any
 import pytest
 import sqlglot
 from jinja2 import Template
+from sqlglot import exp
 
 DBT_MODELS_DIR = Path(__file__).resolve().parents[1] / "dbt_aviation" / "models"
+DBT_STAGING_DIR = DBT_MODELS_DIR / "staging"
 DBT_INTERMEDIATE_DIR = DBT_MODELS_DIR / "intermediate"
 DBT_MARTS_DIR = DBT_MODELS_DIR / "marts"
 
@@ -23,9 +25,19 @@ def _render_dbt_sql_for_sqlite(
         config=lambda **_: "",
         is_incremental=lambda: is_incremental,
         ref=lambda name: name,
+        source=lambda _schema, table: table,
         this=this_table,
     )
-    return sqlglot.transpile(pg_sql, read="postgres", write="sqlite")[0]
+    ast = sqlglot.parse_one(pg_sql, read="postgres")
+    for trunc in ast.find_all(exp.TimestampTrunc):
+        if trunc.args.get("unit") and trunc.args["unit"].name.upper() == "HOUR":
+            trunc.replace(
+                exp.Anonymous(
+                    this="strftime",
+                    expressions=[exp.Literal.string("%Y-%m-%d %H:00:00"), trunc.this],
+                )
+            )
+    return ast.sql(dialect="sqlite")
 
 
 def _create_staging_db(
@@ -425,3 +437,193 @@ def test_incremental_models_push_lookback_filter_before_window_functions() -> No
     # Lookback predicates must appear before blocking window functions
     assert phases_sql.index("is_incremental()") < phases_sql.index("lag(altitude_m) over")
     assert nearest_sql.index("is_incremental()") < nearest_sql.index("row_number() over")
+
+
+def test_metar_staging_sql_emits_unknown_instead_of_fabricating_vfr() -> None:
+    """Execute actual stg_metar_observations.sql to verify missing visibility -> UNKNOWN."""
+    sql = _render_dbt_sql_for_sqlite(DBT_STAGING_DIR / "stg_metar_observations.sql")
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE metar_observations (
+            event_hash TEXT,
+            batch_id TEXT,
+            icao_id TEXT,
+            obs_time_utc TEXT,
+            temp_c REAL,
+            wind_speed_kt REAL,
+            visibility_sm REAL,
+            flight_category TEXT,
+            raw_metar TEXT,
+            ingested_at_utc TEXT
+        )
+        """
+    )
+    rows = [
+        (
+            "m1",
+            "b1",
+            "WMKK",
+            "2026-12-03 01:00:00",
+            28.0,
+            5.0,
+            None,
+            None,
+            "WMKK 030100Z",
+            "2026-12-03 01:05:00",
+        ),
+        (
+            "m2",
+            "b1",
+            "WMKK",
+            "2026-12-03 02:00:00",
+            28.0,
+            5.0,
+            None,
+            "   ",
+            "WMKK 030200Z",
+            "2026-12-03 02:05:00",
+        ),
+        (
+            "m3",
+            "b1",
+            "WMKK",
+            "2026-12-03 03:00:00",
+            28.0,
+            5.0,
+            0.5,
+            None,
+            "WMKK 030300Z",
+            "2026-12-03 03:05:00",
+        ),
+        (
+            "m4",
+            "b1",
+            "WMKK",
+            "2026-12-03 04:00:00",
+            28.0,
+            5.0,
+            2.0,
+            None,
+            "WMKK 030400Z",
+            "2026-12-03 04:05:00",
+        ),
+        (
+            "m5",
+            "b1",
+            "WMKK",
+            "2026-12-03 05:00:00",
+            28.0,
+            5.0,
+            4.0,
+            None,
+            "WMKK 030500Z",
+            "2026-12-03 05:05:00",
+        ),
+        (
+            "m6",
+            "b1",
+            "WMKK",
+            "2026-12-03 06:00:00",
+            28.0,
+            5.0,
+            10.0,
+            None,
+            "WMKK 030600Z",
+            "2026-12-03 06:05:00",
+        ),
+        (
+            "m7",
+            "b1",
+            "WMKK",
+            "2026-12-03 07:00:00",
+            28.0,
+            5.0,
+            10.0,
+            "ifr",
+            "WMKK 030700Z",
+            "2026-12-03 07:05:00",
+        ),
+    ]
+    conn.executemany(
+        "INSERT INTO metar_observations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        rows,
+    )
+
+    results = {row["event_hash"]: dict(row) for row in conn.execute(sql).fetchall()}
+    assert results["m1"]["flight_category"] == "UNKNOWN"
+    assert results["m2"]["flight_category"] == "UNKNOWN"
+    assert results["m3"]["flight_category"] == "LIFR"
+    assert results["m4"]["flight_category"] == "IFR"
+    assert results["m5"]["flight_category"] == "MVFR"
+    assert results["m6"]["flight_category"] == "VFR"
+    assert results["m7"]["flight_category"] == "IFR"
+
+
+def test_hub_congestion_sql_preserves_null_for_missing_weather() -> None:
+    """Execute actual mart_hub_congestion_hourly.sql to verify missing weather -> NULL."""
+    sql = _render_dbt_sql_for_sqlite(DBT_MARTS_DIR / "mart_hub_congestion_hourly.sql")
+
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE fct_aircraft_telemetry (
+            icao24 TEXT,
+            nearest_hub_icao TEXT,
+            snapshot_hour_utc TEXT,
+            flight_phase TEXT,
+            velocity_ms REAL,
+            distance_to_hub_km REAL
+        )
+        """
+    )
+    conn.execute(
+        """
+        CREATE TABLE fct_weather_hourly (
+            airport_icao TEXT,
+            obs_hour_utc TEXT,
+            temp_c REAL,
+            wind_speed_kt REAL,
+            visibility_sm REAL,
+            flight_category TEXT
+        )
+        """
+    )
+    conn.execute("CREATE TABLE dim_airports (airport_icao TEXT, airport_name TEXT)")
+
+    conn.executemany(
+        "INSERT INTO fct_aircraft_telemetry VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            ("ac01", "WMKK", "2026-12-03 10:00:00", "DESCENT", 80.0, 12.0),
+            ("ac02", "WSSS", "2026-12-03 10:00:00", "CRUISE", 210.0, 20.0),
+            ("ac03", "WMKP", "2026-12-03 10:00:00", "CLIMB", 140.0, 15.0),
+            ("ac04", "WMSA", "2026-12-03 10:00:00", "GROUND", 5.0, 1.0),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO fct_weather_hourly VALUES (?, ?, ?, ?, ?, ?)",
+        [
+            # WMKK intentionally omitted (flight-only hour with no METAR)
+            ("WSSS", "2026-12-03 10:00:00", 29.0, None, None, "UNKNOWN"),
+            ("WMKP", "2026-12-03 10:00:00", 27.0, 5.0, 2.0, "IFR"),
+            ("WMSA", "2026-12-03 10:00:00", 30.0, 6.0, 10.0, "VFR"),
+        ],
+    )
+    conn.executemany(
+        "INSERT INTO dim_airports VALUES (?, ?)",
+        [
+            ("WMKK", "Kuala Lumpur Intl"),
+            ("WSSS", "Singapore Changi"),
+            ("WMKP", "Penang Intl"),
+            ("WMSA", "Sultan Abdul Aziz Shah"),
+        ],
+    )
+
+    results = {row["airport_icao"]: dict(row) for row in conn.execute(sql).fetchall()}
+    assert results["WMKK"]["is_adverse_weather"] is None
+    assert results["WSSS"]["is_adverse_weather"] is None
+    assert results["WMKP"]["is_adverse_weather"] == 1
+    assert results["WMSA"]["is_adverse_weather"] == 0
