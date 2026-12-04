@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -30,9 +31,21 @@ class Settings(BaseSettings):
     airspace_lomax: float = 104.8
     target_hubs: str = "WMKK,WSSS,WMKP,WMSA"
 
+    # dbt Project Directory (overridable via DBT_PROJECT_DIR for wheel/container deployments)
+    dbt_project_dir: Path | None = None
+
     @property
     def target_hub_list(self) -> list[str]:
         return [hub.strip().upper() for hub in self.target_hubs.split(",") if hub.strip()]
+
+    @property
+    def resolved_dbt_project_dir(self) -> Path:
+        if self.dbt_project_dir is not None:
+            return self.dbt_project_dir.expanduser().resolve()
+        cwd_candidate = Path.cwd() / "dbt_aviation"
+        if cwd_candidate.is_dir():
+            return cwd_candidate.resolve()
+        return Path(__file__).resolve().parents[2] / "dbt_aviation"
 
     @property
     def postgres_dsn(self) -> str:
