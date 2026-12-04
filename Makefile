@@ -1,7 +1,12 @@
-.PHONY: up down run dbt-build test lint dashboard
+ifneq (,$(wildcard ./.env))
+    include .env
+    export
+endif
+
+.PHONY: up down run dbt-build dbt-test test lint dashboard
 
 up:
-	docker compose up -d
+	docker compose up -d --wait
 
 down:
 	docker compose down
@@ -11,6 +16,9 @@ run:
 
 dbt-build:
 	cd dbt_aviation && dbt build --profiles-dir .
+
+dbt-test:
+	cd dbt_aviation && dbt test --profiles-dir .
 
 test:
 	pytest -v

@@ -83,26 +83,18 @@ streamlit run dashboard/app.py
 
 ### Quality Gates & Verification
 
-Offline checks (lint + isolated unit tests, matching GitHub Actions CI):
+Offline checks (lint + isolated unit tests + offline dbt DAG parse, matching GitHub Actions CI):
 ```bash
 ruff check .
 pytest -v
+dbt parse --project-dir dbt_aviation --profiles-dir dbt_aviation
 ```
 
-Warehouse dbt tests (requires PostgreSQL running and populated by step 2 above; export `.env` first so `dbt_aviation/profiles.yml` can resolve `POSTGRES_*` variables across all dbt versions):
-
+Warehouse dbt tests (requires PostgreSQL running and populated by step 2 above; the `dev` target in `dbt_aviation/profiles.yml` defaults to the `.env.example` credentials, `--target prod` strictly requires `POSTGRES_*` environment variables, and `Makefile` auto-loads `.env`):
 ```bash
-# macOS / Linux (bash/zsh)
-set -a && source .env && set +a
 dbt test --project-dir dbt_aviation --profiles-dir dbt_aviation
-```
-
-```powershell
-# Windows PowerShell
-Get-Content .env | Where-Object { $_ -and -not $_.StartsWith('#') } | ForEach-Object {
-    $k, $v = $_ -split '=', 2; [Environment]::SetEnvironmentVariable($k.Trim(), $v.Trim(), 'Process')
-}
-dbt test --project-dir dbt_aviation --profiles-dir dbt_aviation
+# Or via Make (automatically exports custom .env overrides):
+make dbt-test
 ```
 
 ---
