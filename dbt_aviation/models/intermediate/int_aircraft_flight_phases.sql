@@ -1,5 +1,37 @@
-with telemetry as (
-    select * from {{ ref('stg_opensky_states') }}
+{{
+    config(
+        materialized='incremental',
+        unique_key='event_hash',
+        incremental_strategy='merge',
+        indexes=[
+            {'columns': ['snapshot_ts_utc']},
+            {'columns': ['event_hash'], 'unique': True},
+        ]
+    )
+}}
+
+with
+{% if is_incremental() %}
+cutoff as (
+    select
+        coalesce(
+            max(snapshot_ts_utc) - interval '30 minutes',
+            '1970-01-01'::timestamptz
+        ) as lag_context_cutoff_utc,
+        coalesce(
+            max(snapshot_ts_utc) - interval '15 minutes',
+            '1970-01-01'::timestamptz
+        ) as lookback_cutoff_utc
+    from {{ this }}
+),
+{% endif %}
+
+telemetry as (
+    select *
+    from {{ ref('stg_opensky_states') }}
+    {% if is_incremental() %}
+    where snapshot_ts_utc >= (select lag_context_cutoff_utc from cutoff)
+    {% endif %}
 ),
 
 with_lag as (
@@ -7,7 +39,7 @@ with_lag as (
         *,
         lag(altitude_m) over (
             partition by icao24
-            order by snapshot_ts_utc
+            order by snapshot_ts_utc, event_hash
         ) as prev_altitude_m
     from telemetry
 )
@@ -40,3 +72,6 @@ select
     end as flight_phase,
     ingested_at_utc
 from with_lag
+{% if is_incremental() %}
+where snapshot_ts_utc >= (select lookback_cutoff_utc from cutoff)
+{% endif %}

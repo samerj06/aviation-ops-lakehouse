@@ -29,7 +29,7 @@ flowchart TD
 
     subgraph DBT["dbt Core Project (PostgreSQL)"]
         S["dbt Staging (Views)<br/>stg_opensky_states · stg_metar_observations · stg_airports"]
-        I["dbt Intermediate (Views)<br/>int_aircraft_flight_phases (LAG Window)<br/>int_aircraft_nearest_hub (Haversine SQL)"]
+        I["dbt Intermediate (Incremental)<br/>int_aircraft_flight_phases (LAG Window)<br/>int_aircraft_nearest_hub (Haversine SQL)"]
         M["dbt Marts (Star Schema)<br/>dim_airports · dim_aircraft<br/>fct_aircraft_telemetry (incremental)<br/>fct_weather_hourly (incremental)<br/>mart_hub_congestion_hourly"]
         S --> I --> M
     end

@@ -1,9 +1,31 @@
+{{
+    config(
+        materialized='incremental',
+        unique_key='event_hash',
+        incremental_strategy='merge',
+        indexes=[
+            {'columns': ['snapshot_ts_utc']},
+            {'columns': ['event_hash'], 'unique': True},
+        ]
+    )
+}}
+
 with aircraft as (
     select
         event_hash,
+        snapshot_ts_utc,
         latitude_deg,
         longitude_deg
     from {{ ref('stg_opensky_states') }}
+    {% if is_incremental() %}
+    where snapshot_ts_utc >= (
+        select coalesce(
+            max(snapshot_ts_utc) - interval '15 minutes',
+            '1970-01-01'::timestamptz
+        )
+        from {{ this }}
+    )
+    {% endif %}
 ),
 
 target_hubs as (
@@ -18,6 +40,7 @@ target_hubs as (
 distances as (
     select
         a.event_hash,
+        a.snapshot_ts_utc,
         h.airport_icao as nearest_hub_icao,
         2 * 6371.0 * asin(
             sqrt(
@@ -40,6 +63,7 @@ distances as (
 ranked as (
     select
         event_hash,
+        snapshot_ts_utc,
         nearest_hub_icao,
         round(distance_to_hub_km::numeric, 2)::double precision as distance_to_hub_km,
         row_number() over (
@@ -51,6 +75,7 @@ ranked as (
 
 select
     event_hash,
+    snapshot_ts_utc,
     nearest_hub_icao,
     distance_to_hub_km
 from ranked

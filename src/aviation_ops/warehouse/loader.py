@@ -30,6 +30,10 @@ DDL_STATEMENTS: tuple[str, ...] = (
         ingested_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
+    (
+        "CREATE INDEX IF NOT EXISTS idx_opensky_states_snapshot_ts "
+        "ON raw.opensky_states (snapshot_ts_utc);"
+    ),
     """
     CREATE TABLE IF NOT EXISTS raw.metar_observations (
         event_hash CHAR(64) PRIMARY KEY,

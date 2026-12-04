@@ -97,3 +97,27 @@ def test_dbt_intermediate_models_contain_canonical_sql_logic() -> None:
     assert "vertical_rate_ms < -1.5" in phases_sql
     assert "6371.0" in nearest_sql
     assert "row_number() over" in nearest_sql
+
+
+def test_incremental_models_push_lookback_filter_before_window_functions() -> None:
+    marts_dir = DBT_INTERMEDIATE_DIR.parent / "marts"
+    phases_sql = (
+        (DBT_INTERMEDIATE_DIR / "int_aircraft_flight_phases.sql")
+        .read_text(encoding="utf-8")
+        .lower()
+    )
+    nearest_sql = (
+        (DBT_INTERMEDIATE_DIR / "int_aircraft_nearest_hub.sql").read_text(encoding="utf-8").lower()
+    )
+    fact_sql = (marts_dir / "fct_aircraft_telemetry.sql").read_text(encoding="utf-8").lower()
+
+    for sql in (phases_sql, nearest_sql, fact_sql):
+        assert "materialized='incremental'" in sql
+        assert "incremental_strategy='merge'" in sql
+        assert "interval '15 minutes'" in sql
+        assert "snapshot_ts_utc >=" in sql
+        assert "snapshot_ts_utc > (" not in sql
+
+    # Lookback predicates must appear before blocking window functions
+    assert phases_sql.index("is_incremental()") < phases_sql.index("lag(altitude_m) over")
+    assert nearest_sql.index("is_incremental()") < nearest_sql.index("row_number() over")
