@@ -4,8 +4,9 @@
         unique_key='event_hash',
         incremental_strategy='merge',
         indexes=[
-            {'columns': ['snapshot_ts_utc']},
             {'columns': ['event_hash'], 'unique': True},
+            {'columns': ['snapshot_ts_utc']},
+            {'columns': ['nearest_hub_icao', 'snapshot_hour_utc']},
         ]
     )
 }}

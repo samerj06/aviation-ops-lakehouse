@@ -9,6 +9,7 @@ import pytest
 from aviation_ops.storage import MinIOStorage
 from aviation_ops.warehouse.loader import (
     AIRPORTS_COLUMNS,
+    DDL_STATEMENTS,
     OPENSKY_COLUMNS,
     _build_conflict_clause,
     _load_keys_into_table,
@@ -236,3 +237,17 @@ def test_loader_airports_upsert_updates_changed_attributes_on_refresh() -> None:
     sql_statements = [sql for sql, _ in conn.executed]
     assert any("ON CONFLICT (airport_icao) DO UPDATE SET" in sql for sql in sql_statements)
     assert any("INSERT INTO raw._loaded_files" in sql for sql in sql_statements)
+
+
+def test_raw_ddl_declares_secondary_indexes_for_queries_and_freshness() -> None:
+    joined_ddl = "\n".join(DDL_STATEMENTS)
+    expected_indexes = (
+        "ON raw.opensky_states (snapshot_ts_utc)",
+        "ON raw.opensky_states (icao24, snapshot_ts_utc)",
+        "ON raw.opensky_states (ingested_at_utc)",
+        "ON raw.metar_observations (obs_time_utc)",
+        "ON raw.metar_observations (icao_id, obs_time_utc)",
+        "ON raw.metar_observations (ingested_at_utc)",
+    )
+    for fragment in expected_indexes:
+        assert fragment in joined_ddl

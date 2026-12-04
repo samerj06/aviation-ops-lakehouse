@@ -34,6 +34,14 @@ DDL_STATEMENTS: tuple[str, ...] = (
         "CREATE INDEX IF NOT EXISTS idx_opensky_states_snapshot_ts "
         "ON raw.opensky_states (snapshot_ts_utc);"
     ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_opensky_states_icao24_snapshot_ts "
+        "ON raw.opensky_states (icao24, snapshot_ts_utc);"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_opensky_states_ingested_at "
+        "ON raw.opensky_states (ingested_at_utc);"
+    ),
     """
     CREATE TABLE IF NOT EXISTS raw.metar_observations (
         event_hash CHAR(64) PRIMARY KEY,
@@ -48,6 +56,18 @@ DDL_STATEMENTS: tuple[str, ...] = (
         ingested_at_utc TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
     """,
+    (
+        "CREATE INDEX IF NOT EXISTS idx_metar_obs_obs_time "
+        "ON raw.metar_observations (obs_time_utc);"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_metar_obs_icao_obs_time "
+        "ON raw.metar_observations (icao_id, obs_time_utc);"
+    ),
+    (
+        "CREATE INDEX IF NOT EXISTS idx_metar_obs_ingested_at "
+        "ON raw.metar_observations (ingested_at_utc);"
+    ),
     """
     CREATE TABLE IF NOT EXISTS raw.airports_reference (
         airport_icao VARCHAR(10) PRIMARY KEY,

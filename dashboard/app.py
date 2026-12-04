@@ -37,10 +37,6 @@ def _query_polars(sql: str) -> pl.DataFrame:
 def load_latest_telemetry() -> pl.DataFrame:
     return _query_polars(
         """
-        with latest_snapshot as (
-            select max(snapshot_ts_utc) as max_ts
-            from marts.fct_aircraft_telemetry
-        )
         select
             t.telemetry_sk,
             t.icao24,
@@ -55,8 +51,10 @@ def load_latest_telemetry() -> pl.DataFrame:
             t.flight_phase,
             t.distance_to_hub_km
         from marts.fct_aircraft_telemetry as t
-        inner join latest_snapshot as ls
-            on t.snapshot_ts_utc = ls.max_ts
+        where t.snapshot_ts_utc = (
+            select max(snapshot_ts_utc)
+            from marts.fct_aircraft_telemetry
+        )
         """
     )
 

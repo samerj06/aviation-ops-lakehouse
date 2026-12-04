@@ -1,3 +1,11 @@
+{{
+    config(
+        indexes=[
+            {'columns': ['icao24'], 'unique': True},
+        ]
+    )
+}}
+
 with telemetry as (
     select * from {{ ref('stg_opensky_states') }}
 ),

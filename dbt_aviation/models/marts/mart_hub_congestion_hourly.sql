@@ -1,3 +1,11 @@
+{{
+    config(
+        indexes=[
+            {'columns': ['obs_hour_utc', 'airport_icao']},
+        ]
+    )
+}}
+
 with hub_traffic as (
     select
         nearest_hub_icao as airport_icao,

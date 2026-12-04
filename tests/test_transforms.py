@@ -627,3 +627,26 @@ def test_hub_congestion_sql_preserves_null_for_missing_weather() -> None:
     assert results["WSSS"]["is_adverse_weather"] is None
     assert results["WMKP"]["is_adverse_weather"] == 1
     assert results["WMSA"]["is_adverse_weather"] == 0
+
+
+def test_marts_models_declare_merge_and_query_indexes() -> None:
+    expected_configs = {
+        DBT_MARTS_DIR / "fct_aircraft_telemetry.sql": (
+            "{'columns': ['event_hash'], 'unique': True}",
+            "{'columns': ['snapshot_ts_utc']}",
+        ),
+        DBT_MARTS_DIR / "fct_weather_hourly.sql": (
+            "{'columns': ['weather_sk'], 'unique': True}",
+            "{'columns': ['obs_hour_utc']}",
+            "{'columns': ['airport_icao', 'obs_time_utc']}",
+        ),
+        DBT_MARTS_DIR / "dim_airports.sql": ("{'columns': ['airport_icao'], 'unique': True}",),
+        DBT_MARTS_DIR / "dim_aircraft.sql": ("{'columns': ['icao24'], 'unique': True}",),
+        DBT_MARTS_DIR / "mart_hub_congestion_hourly.sql": (
+            "{'columns': ['obs_hour_utc', 'airport_icao']}",
+        ),
+    }
+    for model_path, fragments in expected_configs.items():
+        sql = model_path.read_text(encoding="utf-8")
+        for fragment in fragments:
+            assert fragment in sql, f"Missing index config {fragment} in {model_path.name}"

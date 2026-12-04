@@ -2,7 +2,12 @@
     config(
         materialized='incremental',
         unique_key='weather_sk',
-        incremental_strategy='merge'
+        incremental_strategy='merge',
+        indexes=[
+            {'columns': ['weather_sk'], 'unique': True},
+            {'columns': ['obs_hour_utc']},
+            {'columns': ['airport_icao', 'obs_time_utc']},
+        ]
     )
 }}
 

@@ -1,3 +1,11 @@
+{{
+    config(
+        indexes=[
+            {'columns': ['airport_icao'], 'unique': True},
+        ]
+    )
+}}
+
 select
     airport_icao,
     airport_name,
