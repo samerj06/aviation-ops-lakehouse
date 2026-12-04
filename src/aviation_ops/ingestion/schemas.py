@@ -1,5 +1,6 @@
 import hashlib
 from datetime import datetime, timezone
+from fractions import Fraction
 from typing import Any, TypeVar
 
 from pydantic import BaseModel, Field, ValidationError, field_validator
@@ -22,6 +23,23 @@ class OpenSkyStateVector(BaseModel):
     velocity: float | None = Field(default=None, ge=0.0, le=400.0)
     true_track: float | None = None
     vertical_rate: float | None = None
+
+    @field_validator(
+        "time_position",
+        "last_contact",
+        "longitude",
+        "latitude",
+        "baro_altitude",
+        "velocity",
+        "true_track",
+        "vertical_rate",
+        mode="before",
+    )
+    @classmethod
+    def reject_bool_for_numeric(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not valid for numeric telemetry field")
+        return value
 
     @field_validator("icao24", mode="before")
     @classmethod
@@ -50,6 +68,13 @@ class MetarObservation(BaseModel):
     flight_category: str | None = None
     raw_metar: str = Field(..., min_length=1)
 
+    @field_validator("temp_c", "wind_speed_kt", mode="before")
+    @classmethod
+    def reject_bool_for_numeric(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not valid for numeric weather field")
+        return value
+
     @field_validator("icao_id", mode="before")
     @classmethod
     def clean_icao_id(cls, value: Any) -> str:
@@ -62,6 +87,8 @@ class MetarObservation(BaseModel):
     def parse_obs_time(cls, value: Any) -> datetime:
         if value is None or value == "":
             raise ValueError("obs_time_utc is required")
+        if isinstance(value, bool):
+            raise ValueError("obs_time_utc cannot be a boolean")
         if isinstance(value, (int, float)):
             return datetime.fromtimestamp(value, tz=timezone.utc)
         if isinstance(value, datetime):
@@ -76,10 +103,35 @@ class MetarObservation(BaseModel):
     def parse_visibility(cls, value: Any) -> float | None:
         if value is None or value == "":
             return None
+        if isinstance(value, bool):
+            raise ValueError("visibility_sm cannot be a boolean")
+        if isinstance(value, (int, float)):
+            return float(value)
         if isinstance(value, str):
-            cleaned = value.strip().rstrip("+")
-            return float(cleaned) if cleaned else None
-        return float(value)
+            cleaned = value.strip().upper()
+            if not cleaned:
+                return None
+            if cleaned.endswith("SM"):
+                cleaned = cleaned[:-2].strip()
+            cleaned = cleaned.rstrip("+").strip()
+            if cleaned.startswith(("M", "P")):
+                cleaned = cleaned[1:].strip()
+            if not cleaned:
+                return None
+            parts = cleaned.split()
+            try:
+                if len(parts) == 1:
+                    return float(Fraction(parts[0]))
+                if len(parts) == 2 and "/" in parts[1]:
+                    whole = Fraction(parts[0])
+                    frac = Fraction(parts[1])
+                    if whole < 0 or frac < 0:
+                        raise ValueError(f"Invalid mixed visibility fraction: {value!r}")
+                    return float(whole + frac)
+            except (ValueError, ZeroDivisionError) as exc:
+                raise ValueError(f"Unsupported visibility_sm format: {value!r}") from exc
+            raise ValueError(f"Unsupported visibility_sm format: {value!r}")
+        raise ValueError(f"Unsupported visibility_sm type: {value!r}")
 
     @field_validator("flight_category", mode="before")
     @classmethod

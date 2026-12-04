@@ -1,3 +1,4 @@
+import csv
 import io
 import logging
 import time
@@ -34,6 +35,13 @@ def download_airports_csv() -> bytes:
                 return response.content
             except (httpx.HTTPStatusError, httpx.RequestError) as exc:
                 last_error = exc
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+                if (
+                    isinstance(exc, httpx.HTTPStatusError)
+                    and status not in (None, 429)
+                    and status < 500
+                ):
+                    raise
                 logger.warning(
                     "OurAirports download attempt %d/%d failed (%s); retrying in %ds",
                     attempt,
@@ -56,7 +64,17 @@ def ingest_airports(
     store = storage or MinIOStorage(cfg)
 
     raw_csv = download_airports_csv()
-    df = pl.read_csv(io.BytesIO(raw_csv), infer_schema_length=10000, ignore_errors=True)
+    text_stream = io.StringIO(raw_csv.decode("utf-8", errors="replace"))
+    csv_row_count = max(sum(1 for _ in csv.reader(text_stream)) - 1, 0)
+
+    df = pl.read_csv(io.BytesIO(raw_csv), infer_schema_length=0, ignore_errors=True)
+    parse_dropped = max(csv_row_count - df.height, 0)
+    if parse_dropped > 0:
+        logger.warning(
+            "OurAirports CSV parser dropped %d malformed row(s) out of %d",
+            parse_dropped,
+            csv_row_count,
+        )
 
     cleaned = (
         df.select(

@@ -56,8 +56,12 @@ def fetch_metar_payload(settings: Settings) -> list[dict[str, Any]]:
                     )
                 response.raise_for_status()
                 data = response.json()
-                return data if isinstance(data, list) else []
-            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                if not isinstance(data, list):
+                    raise ValueError(
+                        f"Expected JSON list from AviationWeather, got {type(data).__name__}"
+                    )
+                return data
+            except (httpx.HTTPStatusError, httpx.RequestError, ValueError) as exc:
                 last_error = exc
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if (
@@ -82,12 +86,37 @@ def fetch_metar_payload(settings: Settings) -> list[dict[str, Any]]:
 
 
 def parse_metar_payload(
-    payload: list[dict[str, Any]],
+    payload: Any,
     batch_id: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """Map AviationWeather METAR JSON objects into validated rows and quarantine records."""
+    if not isinstance(payload, list):
+        return [], [
+            {
+                "batch_id": batch_id,
+                "rejected_at_utc": datetime.now(timezone.utc).isoformat(),
+                "error_reason": (
+                    f"Expected JSON list for METAR payload, got {type(payload).__name__}"
+                ),
+                "raw_payload": payload,
+            }
+        ]
+
+    pre_quarantined: list[dict[str, Any]] = []
     mapped_records: list[dict[str, Any]] = []
     for item in payload:
+        if not isinstance(item, dict):
+            pre_quarantined.append(
+                {
+                    "batch_id": batch_id,
+                    "rejected_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "error_reason": (
+                        f"Expected JSON object for METAR record, got {type(item).__name__}"
+                    ),
+                    "raw_payload": item,
+                }
+            )
+            continue
         mapped_records.append(
             {
                 "icao_id": item.get("icaoId"),
@@ -101,6 +130,7 @@ def parse_metar_payload(
         )
 
     valid_models, quarantined = validate_batch(mapped_records, MetarObservation, batch_id)
+    all_quarantined = pre_quarantined + quarantined
     valid_rows: list[dict[str, Any]] = []
     for model in valid_models:
         row_dict = model.model_dump()
@@ -112,7 +142,7 @@ def parse_metar_payload(
         )
         valid_rows.append(row_dict)
 
-    return valid_rows, quarantined
+    return valid_rows, all_quarantined
 
 
 def ingest_metar(

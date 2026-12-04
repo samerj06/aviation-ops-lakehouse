@@ -61,8 +61,13 @@ def fetch_opensky_payload(settings: Settings) -> dict[str, Any]:
                         response=response,
                     )
                 response.raise_for_status()
-                return response.json()
-            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
+                data = response.json()
+                if not isinstance(data, dict):
+                    raise ValueError(
+                        f"Expected JSON object from OpenSky, got {type(data).__name__}"
+                    )
+                return data
+            except (httpx.HTTPStatusError, httpx.RequestError, ValueError) as exc:
                 last_error = exc
                 status = getattr(getattr(exc, "response", None), "status_code", None)
                 if (
@@ -87,18 +92,70 @@ def fetch_opensky_payload(settings: Settings) -> dict[str, Any]:
 
 
 def parse_opensky_payload(
-    payload: dict[str, Any],
+    payload: Any,
     batch_id: str,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], datetime]:
     """Convert raw positional OpenSky state arrays into validated rows and quarantine records."""
-    raw_time = payload.get("time")
-    snapshot_ts_utc = (
-        datetime.fromtimestamp(raw_time, tz=timezone.utc)
-        if isinstance(raw_time, (int, float))
-        else datetime.now(timezone.utc)
-    )
+    now_utc = datetime.now(timezone.utc)
+    if not isinstance(payload, dict):
+        return (
+            [],
+            [
+                {
+                    "batch_id": batch_id,
+                    "rejected_at_utc": now_utc.isoformat(),
+                    "error_reason": (
+                        f"Expected JSON object for OpenSky payload, got {type(payload).__name__}"
+                    ),
+                    "raw_payload": payload,
+                }
+            ],
+            now_utc,
+        )
 
-    raw_states = payload.get("states") or []
+    raw_time = payload.get("time")
+    if (
+        isinstance(raw_time, bool)
+        or not isinstance(raw_time, (int, float))
+        or raw_time <= 0
+    ):
+        raw_states_missing_time = payload.get("states")
+        quarantine_items = (
+            raw_states_missing_time
+            if isinstance(raw_states_missing_time, list) and raw_states_missing_time
+            else [payload]
+        )
+        quarantined_missing_time = [
+            {
+                "batch_id": batch_id,
+                "rejected_at_utc": now_utc.isoformat(),
+                "error_reason": f"Missing or invalid OpenSky snapshot 'time': {raw_time!r}",
+                "raw_payload": item,
+            }
+            for item in quarantine_items
+        ]
+        return [], quarantined_missing_time, now_utc
+
+    snapshot_ts_utc = datetime.fromtimestamp(raw_time, tz=timezone.utc)
+
+    raw_states = payload.get("states")
+    if raw_states is None:
+        raw_states = []
+    elif not isinstance(raw_states, list):
+        return (
+            [],
+            [
+                {
+                    "batch_id": batch_id,
+                    "rejected_at_utc": now_utc.isoformat(),
+                    "error_reason": (
+                        f"Expected list for OpenSky 'states', got {type(raw_states).__name__}"
+                    ),
+                    "raw_payload": raw_states,
+                }
+            ],
+            snapshot_ts_utc,
+        )
     mapped_records: list[dict[str, Any]] = []
     for row in raw_states:
         if not isinstance(row, list) or len(row) < 12:
