@@ -1,0 +1,76 @@
+version: 2
+
+unit_tests:
+  - name: test_flight_phase_classification_sql
+    description: "Verify on_ground precedence, vertical-rate thresholds, and LAG(altitude_m) fallback in int_aircraft_flight_phases."
+    model: int_aircraft_flight_phases
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_opensky_states')
+        rows:
+          - {event_hash: "h01", icao24: "ac0001", snapshot_ts_utc: "2026-12-03 10:00:00+00", on_ground: true, vertical_rate_ms: 5.0, altitude_m: 10.0}
+          - {event_hash: "h02", icao24: "ac0001", snapshot_ts_utc: "2026-12-03 10:01:00+00", on_ground: false, vertical_rate_ms: 1.51, altitude_m: 3000.0}
+          - {event_hash: "h03", icao24: "ac0001", snapshot_ts_utc: "2026-12-03 10:02:00+00", on_ground: false, vertical_rate_ms: -1.51, altitude_m: 2900.0}
+          - {event_hash: "h04", icao24: "ac0001", snapshot_ts_utc: "2026-12-03 10:03:00+00", on_ground: false, vertical_rate_ms: 1.5, altitude_m: 10000.0}
+          - {event_hash: "h05", icao24: "ac0001", snapshot_ts_utc: "2026-12-03 10:04:00+00", on_ground: false, vertical_rate_ms: -1.5, altitude_m: 10000.0}
+          - {event_hash: "h06", icao24: "ac0002", snapshot_ts_utc: "2026-12-03 10:00:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 3000.0}
+          - {event_hash: "h07", icao24: "ac0002", snapshot_ts_utc: "2026-12-03 10:01:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 3050.0}
+          - {event_hash: "h08", icao24: "ac0002", snapshot_ts_utc: "2026-12-03 10:02:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 2950.0}
+          - {event_hash: "h09", icao24: "ac0002", snapshot_ts_utc: "2026-12-03 10:03:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 2970.0}
+    expect:
+      rows:
+        - {event_hash: "h01", flight_phase: "GROUND"}
+        - {event_hash: "h02", flight_phase: "CLIMB"}
+        - {event_hash: "h03", flight_phase: "DESCENT"}
+        - {event_hash: "h04", flight_phase: "CRUISE"}
+        - {event_hash: "h05", flight_phase: "CRUISE"}
+        - {event_hash: "h06", prev_altitude_m: null, flight_phase: "CRUISE"}
+        - {event_hash: "h07", prev_altitude_m: 3000.0, flight_phase: "CLIMB"}
+        - {event_hash: "h08", prev_altitude_m: 3050.0, flight_phase: "DESCENT"}
+        - {event_hash: "h09", prev_altitude_m: 2950.0, flight_phase: "CRUISE"}
+
+  - name: test_flight_phase_incremental_lookback_sql
+    description: "Verify incremental 15-min lookback absorbs late-arriving rows while 30-min context preserves LAG(altitude_m)."
+    model: int_aircraft_flight_phases
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        rows:
+          - {event_hash: "existing_hwm", snapshot_ts_utc: "2026-12-03 10:30:00+00"}
+      - input: ref('stg_opensky_states')
+        rows:
+          - {event_hash: "old_outside", icao24: "ac0003", snapshot_ts_utc: "2026-12-03 09:50:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 1000.0}
+          - {event_hash: "ctx_prior", icao24: "ac0003", snapshot_ts_utc: "2026-12-03 10:10:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 3000.0}
+          - {event_hash: "late_boundary", icao24: "ac0003", snapshot_ts_utc: "2026-12-03 10:20:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 3100.0}
+          - {event_hash: "new_ping", icao24: "ac0003", snapshot_ts_utc: "2026-12-03 10:31:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 3000.0}
+    expect:
+      rows:
+        - {event_hash: "late_boundary", prev_altitude_m: 3000.0, flight_phase: "CLIMB"}
+        - {event_hash: "new_ping", prev_altitude_m: 3100.0, flight_phase: "DESCENT"}
+
+  - name: test_nearest_hub_haversine_sql
+    description: "Verify Haversine great-circle distance, target-hub filtering, and nearest-hub ranking in int_aircraft_nearest_hub."
+    model: int_aircraft_nearest_hub
+    overrides:
+      macros:
+        is_incremental: false
+    given:
+      - input: ref('stg_opensky_states')
+        rows:
+          - {event_hash: "at_wmkk", snapshot_ts_utc: "2026-12-03 10:00:00+00", latitude_deg: 2.7456, longitude_deg: 101.7099}
+          - {event_hash: "at_wsss", snapshot_ts_utc: "2026-12-03 10:00:00+00", latitude_deg: 1.3644, longitude_deg: 103.9915}
+          - {event_hash: "near_klia", snapshot_ts_utc: "2026-12-03 10:00:00+00", latitude_deg: 2.8000, longitude_deg: 101.7500}
+      - input: ref('stg_airports')
+        rows:
+          - {airport_icao: "WMKK", latitude_deg: 2.7456, longitude_deg: 101.7099, is_target_hub: true}
+          - {airport_icao: "WSSS", latitude_deg: 1.3644, longitude_deg: 103.9915, is_target_hub: true}
+          - {airport_icao: "WMMM", latitude_deg: 2.8000, longitude_deg: 101.7500, is_target_hub: false}
+    expect:
+      rows:
+        - {event_hash: "at_wmkk", nearest_hub_icao: "WMKK", distance_to_hub_km: 0.0}
+        - {event_hash: "at_wsss", nearest_hub_icao: "WSSS", distance_to_hub_km: 0.0}
+        - {event_hash: "near_klia", nearest_hub_icao: "WMKK", distance_to_hub_km: 7.51}

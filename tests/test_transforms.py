@@ -1,106 +1,410 @@
-import math
+import sqlite3
 from pathlib import Path
+from typing import Any
 
 import pytest
+import sqlglot
+from jinja2 import Template
 
-DBT_INTERMEDIATE_DIR = (
-    Path(__file__).resolve().parents[1] / "dbt_aviation" / "models" / "intermediate"
-)
-
-
-def _haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    """Reference Haversine formula mirroring int_aircraft_nearest_hub.sql."""
-    r_km = 6371.0
-    dlat = math.radians(lat2 - lat1)
-    dlon = math.radians(lon2 - lon1)
-    a = (
-        math.sin(dlat / 2.0) ** 2
-        + math.cos(math.radians(lat1)) * math.cos(math.radians(lat2)) * math.sin(dlon / 2.0) ** 2
-    )
-    a = min(1.0, max(0.0, a))
-    return 2.0 * r_km * math.asin(math.sqrt(a))
+DBT_MODELS_DIR = Path(__file__).resolve().parents[1] / "dbt_aviation" / "models"
+DBT_INTERMEDIATE_DIR = DBT_MODELS_DIR / "intermediate"
+DBT_MARTS_DIR = DBT_MODELS_DIR / "marts"
 
 
-def _classify_flight_phase(
-    on_ground: bool,
-    vertical_rate_ms: float | None,
-    altitude_m: float | None = None,
-    prev_altitude_m: float | None = None,
+def _render_dbt_sql_for_sqlite(
+    sql_path: Path,
+    *,
+    is_incremental: bool = False,
+    this_table: str = "existing_target",
 ) -> str:
-    """Reference flight-phase rule mirroring int_aircraft_flight_phases.sql."""
-    if on_ground:
-        return "GROUND"
-    if vertical_rate_ms is not None:
-        if vertical_rate_ms > 1.5:
-            return "CLIMB"
-        if vertical_rate_ms < -1.5:
-            return "DESCENT"
-        return "CRUISE"
-    if altitude_m is not None and prev_altitude_m is not None:
-        delta = altitude_m - prev_altitude_m
-        if delta > 30:
-            return "CLIMB"
-        if delta < -30:
-            return "DESCENT"
-    return "CRUISE"
+    """Compile a dbt Jinja SQL model and transpile Postgres SQL -> SQLite for execution."""
+    raw_sql = sql_path.read_text(encoding="utf-8")
+    pg_sql = Template(raw_sql).render(
+        config=lambda **_: "",
+        is_incremental=lambda: is_incremental,
+        ref=lambda name: name,
+        this=this_table,
+    )
+    return sqlglot.transpile(pg_sql, read="postgres", write="sqlite")[0]
 
 
-def test_haversine_klia_to_changi_distance_and_invariants() -> None:
-    # WMKK (KLIA) -> WSSS (Singapore Changi) is ~297 km great-circle distance
+def _create_staging_db(
+    opensky_rows: list[dict[str, Any]],
+    airport_rows: list[dict[str, Any]] | None = None,
+) -> sqlite3.Connection:
+    """Create an in-memory SQLite database populated with mock dbt staging tables."""
+    conn = sqlite3.connect(":memory:")
+    conn.row_factory = sqlite3.Row
+    conn.execute(
+        """
+        CREATE TABLE stg_opensky_states (
+            event_hash TEXT,
+            batch_id TEXT,
+            snapshot_ts_utc TEXT,
+            snapshot_hour_utc TEXT,
+            icao24 TEXT,
+            callsign TEXT,
+            origin_country TEXT,
+            time_position_utc TEXT,
+            last_contact_utc TEXT,
+            latitude_deg REAL,
+            longitude_deg REAL,
+            altitude_m REAL,
+            on_ground INTEGER,
+            velocity_ms REAL,
+            heading_deg REAL,
+            vertical_rate_ms REAL,
+            ingested_at_utc TEXT
+        )
+        """
+    )
+    for row in opensky_rows:
+        conn.execute(
+            """
+            INSERT INTO stg_opensky_states VALUES (
+                :event_hash, :batch_id, :snapshot_ts_utc, :snapshot_hour_utc,
+                :icao24, :callsign, :origin_country, :time_position_utc,
+                :last_contact_utc, :latitude_deg, :longitude_deg, :altitude_m,
+                :on_ground, :velocity_ms, :heading_deg, :vertical_rate_ms,
+                :ingested_at_utc
+            )
+            """,
+            {
+                "event_hash": row["event_hash"],
+                "batch_id": row.get("batch_id", "b1"),
+                "snapshot_ts_utc": row.get("snapshot_ts_utc", "2026-12-03 10:00:00"),
+                "snapshot_hour_utc": row.get("snapshot_hour_utc", "2026-12-03 10:00:00"),
+                "icao24": row.get("icao24", "7500a1"),
+                "callsign": row.get("callsign", "MAS370"),
+                "origin_country": row.get("origin_country", "Malaysia"),
+                "time_position_utc": row.get("time_position_utc", "2026-12-03 10:00:00"),
+                "last_contact_utc": row.get("last_contact_utc", "2026-12-03 10:00:00"),
+                "latitude_deg": row.get("latitude_deg", 2.7456),
+                "longitude_deg": row.get("longitude_deg", 101.7099),
+                "altitude_m": row.get("altitude_m", 3000.0),
+                "on_ground": int(bool(row.get("on_ground", False))),
+                "velocity_ms": row.get("velocity_ms", 200.0),
+                "heading_deg": row.get("heading_deg", 90.0),
+                "vertical_rate_ms": row.get("vertical_rate_ms"),
+                "ingested_at_utc": row.get("ingested_at_utc", "2026-12-03 10:00:05"),
+            },
+        )
+
+    conn.execute(
+        """
+        CREATE TABLE stg_airports (
+            airport_icao TEXT,
+            latitude_deg REAL,
+            longitude_deg REAL,
+            is_target_hub INTEGER
+        )
+        """
+    )
+    for hub in airport_rows or []:
+        conn.execute(
+            """
+            INSERT INTO stg_airports
+            VALUES (:airport_icao, :latitude_deg, :longitude_deg, :is_target_hub)
+            """,
+            {
+                "airport_icao": hub["airport_icao"],
+                "latitude_deg": hub["latitude_deg"],
+                "longitude_deg": hub["longitude_deg"],
+                "is_target_hub": int(bool(hub["is_target_hub"])),
+            },
+        )
+    return conn
+
+
+def test_nearest_hub_sql_haversine_distances_and_ranking() -> None:
+    """Execute actual int_aircraft_nearest_hub.sql to verify Haversine math & ranking."""
     wmkk = (2.7456, 101.7099)
     wsss = (1.3644, 103.9915)
+    midpoint = ((wmkk[0] + wsss[0]) / 2.0, (wmkk[1] + wsss[1]) / 2.0)
 
-    d_ab = _haversine_km(*wmkk, *wsss)
-    d_ba = _haversine_km(*wsss, *wmkk)
+    # 1. Verify great-circle KLIA <-> Changi distance symmetry via real SQL
+    sql = _render_dbt_sql_for_sqlite(DBT_INTERMEDIATE_DIR / "int_aircraft_nearest_hub.sql")
 
-    assert 290.0 <= d_ab <= 305.0
-    assert d_ab == pytest.approx(d_ba, rel=1e-9)
-    assert _haversine_km(*wmkk, *wmkk) == 0.0
-
-
-@pytest.mark.parametrize(
-    ("on_ground", "vrate", "alt", "prev_alt", "expected"),
-    [
-        (True, 5.0, 10.0, 0.0, "GROUND"),
-        (False, 1.51, 3000.0, 2900.0, "CLIMB"),
-        (False, -1.51, 3000.0, 3100.0, "DESCENT"),
-        (False, 1.5, 10000.0, 10000.0, "CRUISE"),
-        (False, -1.5, 10000.0, 10000.0, "CRUISE"),
-        (False, 0.0, 10000.0, 10000.0, "CRUISE"),
-        (False, None, 3200.0, 3100.0, "CLIMB"),
-        (False, None, 2900.0, 3100.0, "DESCENT"),
-        (False, None, 5000.0, None, "CRUISE"),
-    ],
-)
-def test_flight_phase_classification_edge_cases(
-    on_ground: bool,
-    vrate: float | None,
-    alt: float | None,
-    prev_alt: float | None,
-    expected: str,
-) -> None:
-    assert _classify_flight_phase(on_ground, vrate, alt, prev_alt) == expected
-
-
-def test_dbt_intermediate_models_contain_canonical_sql_logic() -> None:
-    phases_sql = (
-        (DBT_INTERMEDIATE_DIR / "int_aircraft_flight_phases.sql")
-        .read_text(encoding="utf-8")
-        .lower()
+    conn_ab = _create_staging_db(
+        opensky_rows=[
+            {"event_hash": "klia_pos", "latitude_deg": wmkk[0], "longitude_deg": wmkk[1]}
+        ],
+        airport_rows=[
+            {
+                "airport_icao": "WSSS",
+                "latitude_deg": wsss[0],
+                "longitude_deg": wsss[1],
+                "is_target_hub": True,
+            },
+        ],
     )
-    nearest_sql = (
-        (DBT_INTERMEDIATE_DIR / "int_aircraft_nearest_hub.sql").read_text(encoding="utf-8").lower()
+    row_ab = conn_ab.execute(sql).fetchone()
+
+    conn_ba = _create_staging_db(
+        opensky_rows=[
+            {"event_hash": "changi_pos", "latitude_deg": wsss[0], "longitude_deg": wsss[1]}
+        ],
+        airport_rows=[
+            {
+                "airport_icao": "WMKK",
+                "latitude_deg": wmkk[0],
+                "longitude_deg": wmkk[1],
+                "is_target_hub": True,
+            },
+        ],
+    )
+    row_ba = conn_ba.execute(sql).fetchone()
+
+    assert 290.0 <= row_ab["distance_to_hub_km"] <= 305.0
+    assert row_ab["distance_to_hub_km"] == pytest.approx(row_ba["distance_to_hub_km"], abs=0.01)
+
+    # 2. Verify zero distance, non-target-hub exclusion, nearest-hub selection, & tie-breaking
+    conn = _create_staging_db(
+        opensky_rows=[
+            {"event_hash": "at_wmkk", "latitude_deg": wmkk[0], "longitude_deg": wmkk[1]},
+            {"event_hash": "at_wsss", "latitude_deg": wsss[0], "longitude_deg": wsss[1]},
+            {"event_hash": "near_klia", "latitude_deg": 2.8000, "longitude_deg": 101.7500},
+            {"event_hash": "tie_point", "latitude_deg": midpoint[0], "longitude_deg": midpoint[1]},
+        ],
+        airport_rows=[
+            {
+                "airport_icao": "WMKK",
+                "latitude_deg": wmkk[0],
+                "longitude_deg": wmkk[1],
+                "is_target_hub": True,
+            },
+            {
+                "airport_icao": "WSSS",
+                "latitude_deg": wsss[0],
+                "longitude_deg": wsss[1],
+                "is_target_hub": True,
+            },
+            # Non-target airport directly beneath near_klia must be ignored
+            {
+                "airport_icao": "WMMM",
+                "latitude_deg": 2.8000,
+                "longitude_deg": 101.7500,
+                "is_target_hub": False,
+            },
+        ],
+    )
+    results = {row["event_hash"]: dict(row) for row in conn.execute(sql).fetchall()}
+
+    assert results["at_wmkk"]["nearest_hub_icao"] == "WMKK"
+    assert results["at_wmkk"]["distance_to_hub_km"] == 0.0
+    assert results["at_wsss"]["nearest_hub_icao"] == "WSSS"
+    assert results["at_wsss"]["distance_to_hub_km"] == 0.0
+    assert results["near_klia"]["nearest_hub_icao"] == "WMKK"
+    assert results["near_klia"]["distance_to_hub_km"] == pytest.approx(7.51, abs=0.05)
+    # Equidistant tie between WMKK and WSSS breaks deterministically by ICAO asc (WMKK < WSSS)
+    assert results["tie_point"]["nearest_hub_icao"] == "WMKK"
+
+
+def test_flight_phases_sql_classification_and_lag_fallback() -> None:
+    """Execute actual int_aircraft_flight_phases.sql against all flight-phase edge cases."""
+    sql = _render_dbt_sql_for_sqlite(DBT_INTERMEDIATE_DIR / "int_aircraft_flight_phases.sql")
+
+    conn = _create_staging_db(
+        opensky_rows=[
+            # on_ground=True overrides positive vertical_rate_ms
+            {
+                "event_hash": "h01",
+                "icao24": "ac0001",
+                "snapshot_ts_utc": "2026-12-03 10:00:00",
+                "on_ground": True,
+                "vertical_rate_ms": 5.0,
+                "altitude_m": 10.0,
+            },
+            # Vertical-rate threshold checks (> 1.5, < -1.5, boundaries 1.5 / -1.5 / 0.0)
+            {
+                "event_hash": "h02",
+                "icao24": "ac0001",
+                "snapshot_ts_utc": "2026-12-03 10:01:00",
+                "on_ground": False,
+                "vertical_rate_ms": 1.51,
+                "altitude_m": 3000.0,
+            },
+            {
+                "event_hash": "h03",
+                "icao24": "ac0001",
+                "snapshot_ts_utc": "2026-12-03 10:02:00",
+                "on_ground": False,
+                "vertical_rate_ms": -1.51,
+                "altitude_m": 2900.0,
+            },
+            {
+                "event_hash": "h04",
+                "icao24": "ac0001",
+                "snapshot_ts_utc": "2026-12-03 10:03:00",
+                "on_ground": False,
+                "vertical_rate_ms": 1.5,
+                "altitude_m": 10000.0,
+            },
+            {
+                "event_hash": "h05",
+                "icao24": "ac0001",
+                "snapshot_ts_utc": "2026-12-03 10:04:00",
+                "on_ground": False,
+                "vertical_rate_ms": -1.5,
+                "altitude_m": 10000.0,
+            },
+            {
+                "event_hash": "h06",
+                "icao24": "ac0001",
+                "snapshot_ts_utc": "2026-12-03 10:05:00",
+                "on_ground": False,
+                "vertical_rate_ms": 0.0,
+                "altitude_m": 10000.0,
+            },
+            # Separate aircraft verifies PARTITION BY icao24 isolation & LAG(altitude_m) fallback
+            {
+                "event_hash": "h07",
+                "icao24": "ac0002",
+                "snapshot_ts_utc": "2026-12-03 10:00:00",
+                "on_ground": False,
+                "vertical_rate_ms": None,
+                "altitude_m": 3000.0,
+            },
+            {
+                "event_hash": "h08",
+                "icao24": "ac0002",
+                "snapshot_ts_utc": "2026-12-03 10:01:00",
+                "on_ground": False,
+                "vertical_rate_ms": None,
+                "altitude_m": 3050.0,
+            },
+            {
+                "event_hash": "h09",
+                "icao24": "ac0002",
+                "snapshot_ts_utc": "2026-12-03 10:02:00",
+                "on_ground": False,
+                "vertical_rate_ms": None,
+                "altitude_m": 2950.0,
+            },
+            {
+                "event_hash": "h10",
+                "icao24": "ac0002",
+                "snapshot_ts_utc": "2026-12-03 10:03:00",
+                "on_ground": False,
+                "vertical_rate_ms": None,
+                "altitude_m": 2970.0,
+            },
+        ]
+    )
+    results = {row["event_hash"]: dict(row) for row in conn.execute(sql).fetchall()}
+
+    assert results["h01"]["flight_phase"] == "GROUND"
+    assert results["h02"]["flight_phase"] == "CLIMB"
+    assert results["h03"]["flight_phase"] == "DESCENT"
+    assert results["h04"]["flight_phase"] == "CRUISE"
+    assert results["h05"]["flight_phase"] == "CRUISE"
+    assert results["h06"]["flight_phase"] == "CRUISE"
+    # First ping for ac0002 must have prev_altitude_m=None (not ac0001's 10000.0)
+    assert results["h07"]["prev_altitude_m"] is None
+    assert results["h07"]["flight_phase"] == "CRUISE"
+    assert results["h08"]["prev_altitude_m"] == 3000.0
+    assert results["h08"]["flight_phase"] == "CLIMB"
+    assert results["h09"]["prev_altitude_m"] == 3050.0
+    assert results["h09"]["flight_phase"] == "DESCENT"
+    assert results["h10"]["prev_altitude_m"] == 2950.0
+    assert results["h10"]["flight_phase"] == "CRUISE"
+
+
+def test_incremental_lookback_sql_absorbs_late_arrivals_and_preserves_lag_context() -> None:
+    """Execute actual incremental SQL for intermediate & fact models with late arrivals."""
+    conn = _create_staging_db(
+        opensky_rows=[
+            # Outside both 30-min context and 15-min lookback (HWM = 10:30:00)
+            {
+                "event_hash": "old_outside",
+                "icao24": "ac0003",
+                "snapshot_ts_utc": "2026-12-03 09:50:00",
+                "vertical_rate_ms": None,
+                "altitude_m": 1000.0,
+            },
+            # Inside 30-min LAG context, outside 15-min emission window
+            {
+                "event_hash": "ctx_prior",
+                "icao24": "ac0003",
+                "snapshot_ts_utc": "2026-12-03 10:10:00",
+                "vertical_rate_ms": None,
+                "altitude_m": 3000.0,
+            },
+            # Late-arriving ping older than HWM (10:30:00) but inside 15-min lookback
+            {
+                "event_hash": "late_arrival",
+                "icao24": "ac0003",
+                "snapshot_ts_utc": "2026-12-03 10:20:00",
+                "vertical_rate_ms": None,
+                "altitude_m": 3100.0,
+            },
+            # Second batch sharing exact HWM second (10:30:00)
+            {
+                "event_hash": "same_second",
+                "icao24": "ac0003",
+                "snapshot_ts_utc": "2026-12-03 10:30:00",
+                "vertical_rate_ms": None,
+                "altitude_m": 3100.0,
+            },
+            # Brand-new ping after HWM
+            {
+                "event_hash": "new_ping",
+                "icao24": "ac0003",
+                "snapshot_ts_utc": "2026-12-03 10:31:00",
+                "vertical_rate_ms": None,
+                "altitude_m": 3000.0,
+            },
+        ],
+        airport_rows=[
+            {
+                "airport_icao": "WMKK",
+                "latitude_deg": 2.7456,
+                "longitude_deg": 101.7099,
+                "is_target_hub": True,
+            },
+        ],
+    )
+    conn.execute("CREATE TABLE existing_target (event_hash TEXT, snapshot_ts_utc TEXT)")
+    conn.execute("INSERT INTO existing_target VALUES ('prev_hwm', '2026-12-03 10:30:00')")
+
+    phases_inc_sql = _render_dbt_sql_for_sqlite(
+        DBT_INTERMEDIATE_DIR / "int_aircraft_flight_phases.sql",
+        is_incremental=True,
+    )
+    nearest_inc_sql = _render_dbt_sql_for_sqlite(
+        DBT_INTERMEDIATE_DIR / "int_aircraft_nearest_hub.sql",
+        is_incremental=True,
     )
 
-    assert "lag(altitude_m) over" in phases_sql
-    assert "vertical_rate_ms > 1.5" in phases_sql
-    assert "vertical_rate_ms < -1.5" in phases_sql
-    assert "6371.0" in nearest_sql
-    assert "row_number() over" in nearest_sql
+    phases_rows = {row["event_hash"]: dict(row) for row in conn.execute(phases_inc_sql).fetchall()}
+    nearest_rows = {
+        row["event_hash"]: dict(row) for row in conn.execute(nearest_inc_sql).fetchall()
+    }
+
+    expected_keys = {"late_arrival", "same_second", "new_ping"}
+    assert set(phases_rows) == expected_keys
+    assert set(nearest_rows) == expected_keys
+
+    # Boundary row at 10:20:00 must retain prev_altitude_m=3000.0 from 10:10:00 context row
+    assert phases_rows["late_arrival"]["prev_altitude_m"] == 3000.0
+    assert phases_rows["late_arrival"]["flight_phase"] == "CLIMB"
+    assert phases_rows["same_second"]["flight_phase"] == "CRUISE"
+    assert phases_rows["new_ping"]["flight_phase"] == "DESCENT"
+
+    # Materialize incremental intermediate outputs and execute fct_aircraft_telemetry.sql
+    conn.execute(f"CREATE TABLE int_aircraft_flight_phases AS {phases_inc_sql}")
+    conn.execute(f"CREATE TABLE int_aircraft_nearest_hub AS {nearest_inc_sql}")
+    fact_inc_sql = _render_dbt_sql_for_sqlite(
+        DBT_MARTS_DIR / "fct_aircraft_telemetry.sql",
+        is_incremental=True,
+    )
+    fact_rows = {row["event_hash"]: dict(row) for row in conn.execute(fact_inc_sql).fetchall()}
+    assert set(fact_rows) == expected_keys
+    assert fact_rows["late_arrival"]["flight_phase"] == "CLIMB"
+    assert fact_rows["late_arrival"]["nearest_hub_icao"] == "WMKK"
 
 
 def test_incremental_models_push_lookback_filter_before_window_functions() -> None:
-    marts_dir = DBT_INTERMEDIATE_DIR.parent / "marts"
     phases_sql = (
         (DBT_INTERMEDIATE_DIR / "int_aircraft_flight_phases.sql")
         .read_text(encoding="utf-8")
@@ -109,7 +413,7 @@ def test_incremental_models_push_lookback_filter_before_window_functions() -> No
     nearest_sql = (
         (DBT_INTERMEDIATE_DIR / "int_aircraft_nearest_hub.sql").read_text(encoding="utf-8").lower()
     )
-    fact_sql = (marts_dir / "fct_aircraft_telemetry.sql").read_text(encoding="utf-8").lower()
+    fact_sql = (DBT_MARTS_DIR / "fct_aircraft_telemetry.sql").read_text(encoding="utf-8").lower()
 
     for sql in (phases_sql, nearest_sql, fact_sql):
         assert "materialized='incremental'" in sql
