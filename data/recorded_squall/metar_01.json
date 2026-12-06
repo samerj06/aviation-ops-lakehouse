@@ -1,0 +1,47 @@
+[
+  {
+    "icaoId": "WMKK",
+    "obsTime": 1796450400,
+    "temp": 31.0,
+    "wspd": 7,
+    "visib": "10+",
+    "fltCat": "VFR",
+    "rawOb": "WMKK 050600Z 21007KT 9999 FEW022 SCT045 31/24 Q1010"
+  },
+  {
+    "icaoId": "WSSS",
+    "obsTime": 1796450400,
+    "temp": 30.5,
+    "wspd": 9,
+    "visib": "10+",
+    "fltCat": "VFR",
+    "rawOb": "WSSS 050600Z 19009KT 9999 FEW020 31/25 Q1010"
+  },
+  {
+    "icaoId": "WMKP",
+    "obsTime": 1796450400,
+    "temp": 30.0,
+    "wspd": 11,
+    "visib": "6",
+    "fltCat": "VFR",
+    "rawOb": "WMKP 050600Z 24011KT 9999 SCT020 BKN040 30/25 Q1009"
+  },
+  {
+    "icaoId": "WMSA",
+    "obsTime": 1796450400,
+    "temp": 31.5,
+    "wspd": 6,
+    "visib": "10+",
+    "fltCat": "VFR",
+    "rawOb": "WMSA 050600Z 20006KT 9999 FEW022 32/24 Q1010"
+  },
+  {
+    "icaoId": "WMKK",
+    "obsTime": 1796450400,
+    "temp": 95.0,
+    "wspd": 10,
+    "visib": "10+",
+    "fltCat": "VFR",
+    "rawOb": "WMKK CORRUPT SENSOR HOUR 1"
+  }
+]

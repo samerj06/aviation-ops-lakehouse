@@ -1,0 +1,36 @@
+name: aviation-ops-lakehouse
+prefect-version: 3.0.0
+
+build: null
+push: null
+
+pull:
+  - prefect.deployments.steps.set_working_directory:
+      directory: /app
+
+deployments:
+  - name: live-telemetry-sync
+    entrypoint: src/aviation_ops/orchestration/flows.py:aviation_ops_pipeline
+    description: Continuous 24/7 ADS-B & METAR ingestion, raw COPY load, and dbt build.
+    parameters:
+      refresh_airports: false
+    work_pool:
+      name: aviation-process-pool
+    schedules:
+      - interval: 30
+        active: true
+    concurrency_limit:
+      limit: 1
+      collision_strategy: CANCEL_NEW
+
+  - name: weekly-airports-refresh
+    entrypoint: src/aviation_ops/orchestration/flows.py:aviation_ops_pipeline
+    description: Weekly OurAirports global ICAO reference refresh.
+    parameters:
+      refresh_airports: true
+    work_pool:
+      name: aviation-process-pool
+    schedules:
+      - cron: "0 2 * * 0"
+        timezone: UTC
+        active: true

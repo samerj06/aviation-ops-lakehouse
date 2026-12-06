@@ -9,7 +9,7 @@ sources:
       error_after: { count: 24, period: hour }
     tables:
       - name: opensky_states
-        description: "Raw live ADS-B aircraft state vectors loaded from Bronze Parquet."
+        description: "Raw partitioned live ADS-B aircraft state vectors loaded from Bronze Parquet."
       - name: metar_observations
         description: "Raw hourly METAR weather observations loaded from Bronze Parquet."
       - name: airports_reference
@@ -17,3 +17,7 @@ sources:
         freshness:
           warn_after: { count: 7, period: day }
           error_after: { count: 30, period: day }
+      - name: pipeline_run_metrics
+        description: "Operational SLI telemetry and anomaly alert ledger recorded per batch."
+        loaded_at_field: recorded_at_utc
+        freshness: null

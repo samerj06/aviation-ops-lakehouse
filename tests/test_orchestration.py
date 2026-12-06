@@ -32,7 +32,7 @@ class _FakeFuture:
         self.waited = True
 
 
-def _import_flows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+def _import_flows(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Any:
     monkeypatch.setenv("PREFECT_HOME", str(tmp_path))
     monkeypatch.setenv("PREFECT_PROFILES_PATH", str(tmp_path / "profiles.toml"))
     from aviation_ops.orchestration import flows
@@ -62,16 +62,20 @@ def test_settings_resolved_dbt_project_dir_supports_override_and_validates(
 
     custom_dir = tmp_path / "custom_dbt"
     custom_dir.mkdir()
-    settings = Settings(dbt_project_dir=custom_dir)
+    settings = Settings(_env_file=None, dbt_project_dir=custom_dir)
     assert settings.resolved_dbt_project_dir == custom_dir.resolve()
 
     missing_dir = tmp_path / "does_not_exist"
-    monkeypatch.setattr(flows, "get_settings", lambda: Settings(dbt_project_dir=missing_dir))
+    monkeypatch.setattr(
+        flows,
+        "get_settings",
+        lambda: Settings(_env_file=None, dbt_project_dir=missing_dir),
+    )
     with pytest.raises(FileNotFoundError, match="DBT_PROJECT_DIR"):
         flows.task_run_dbt_build.fn()
 
 
-def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
+def test_pipeline_isolates_opensky_failure_and_dispatches_stale_freshness_alert(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
@@ -81,6 +85,7 @@ def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
     fake_storage.list_keys.return_value = ["bronze/airports/airports_reference.parquet"]
     monkeypatch.setattr(flows, "MinIOStorage", lambda _cfg: fake_storage)
     monkeypatch.setattr(flows, "_has_airports_in_postgres", lambda _cfg: True)
+    monkeypatch.setattr(flows, "record_run_metric", lambda **_kw: False)
 
     opensky_future = _FakeFuture(_FakeState(error=RuntimeError("HTTP 429 rate limited")))
     metar_future = _FakeFuture(_FakeState(value="bronze/metar/year=2026/metar_1.parquet"))
@@ -93,6 +98,7 @@ def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
     monkeypatch.setattr(flows, "task_ingest_metar", fake_metar_task)
 
     captured_load: dict[str, Any] = {}
+    dispatched_alerts: list[str] = []
 
     def _fake_load(**kwargs: Any) -> dict[str, dict[str, int]]:
         captured_load.update(kwargs)
@@ -103,12 +109,17 @@ def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
     monkeypatch.setattr(
         flows,
         "task_run_dbt_source_freshness",
-        lambda: (dbt_calls.append("freshness") or True),
+        lambda: (dbt_calls.append("freshness") is not None and False),
     )
     monkeypatch.setattr(
         flows,
         "task_run_dbt_build",
         lambda: dbt_calls.append("build"),
+    )
+    monkeypatch.setattr(
+        flows,
+        "dispatch_alert",
+        lambda *, alert_type, **_kw: dispatched_alerts.append(alert_type) or True,
     )
 
     result = flows.aviation_ops_pipeline.fn(refresh_airports=False)
@@ -121,9 +132,9 @@ def test_pipeline_isolates_opensky_failure_and_still_loads_metar_and_builds_dbt(
         "airports_key": None,
     }
     assert dbt_calls == ["freshness", "build"]
-    assert result["source_freshness_ok"] is True
-    assert result["opensky_key"] is None
-    assert result["metar_key"] == "bronze/metar/year=2026/metar_1.parquet"
+    assert dispatched_alerts == ["stale_dbt_source_freshness"]
+    assert result["source_freshness_ok"] is False
+    assert result["dbt_build_ms"] >= 0.0
     assert "opensky" in result["errors"]
     assert "metar" not in result["errors"]
 
@@ -137,8 +148,8 @@ def test_pipeline_reloads_existing_airports_when_postgres_table_is_empty(
     fake_storage = MagicMock()
     fake_storage.list_keys.return_value = ["bronze/airports/airports_reference.parquet"]
     monkeypatch.setattr(flows, "MinIOStorage", lambda _cfg: fake_storage)
-    # Simulate Postgres wiped while MinIO persisted
     monkeypatch.setattr(flows, "_has_airports_in_postgres", lambda _cfg: False)
+    monkeypatch.setattr(flows, "record_run_metric", lambda **_kw: False)
 
     airports_ingest_mock = MagicMock()
     monkeypatch.setattr(flows, "task_ingest_airports", airports_ingest_mock)
@@ -180,6 +191,7 @@ def test_pipeline_raises_when_both_opensky_and_metar_fail(
     fake_storage.list_keys.return_value = ["bronze/airports/airports_reference.parquet"]
     monkeypatch.setattr(flows, "MinIOStorage", lambda _cfg: fake_storage)
     monkeypatch.setattr(flows, "_has_airports_in_postgres", lambda _cfg: True)
+    monkeypatch.setattr(flows, "record_run_metric", lambda **_kw: False)
 
     fake_opensky_task = MagicMock()
     fake_opensky_task.submit.return_value = _FakeFuture(_FakeState(error=RuntimeError("429")))

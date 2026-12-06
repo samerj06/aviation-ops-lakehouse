@@ -1,11 +1,14 @@
 {{
     config(
         materialized='incremental',
-        unique_key='event_hash',
+        unique_key=['event_hash', 'snapshot_ts_utc'],
         incremental_strategy='merge',
+        partition_by_column='snapshot_ts_utc',
+        pre_hook="{{ ensure_model_partitions(this, 'snapshot_ts_utc', days_ahead=7) }}",
+        post_hook="{{ ensure_model_partitions(this, 'snapshot_ts_utc', days_ahead=7) }}",
         indexes=[
             {'columns': ['snapshot_ts_utc']},
-            {'columns': ['event_hash'], 'unique': True},
+            {'columns': ['event_hash', 'snapshot_ts_utc'], 'unique': True},
         ]
     )
 }}
@@ -18,13 +21,15 @@ with aircraft as (
         longitude_deg
     from {{ ref('stg_opensky_states') }}
     {% if is_incremental() %}
-    where snapshot_ts_utc >= (
-        select coalesce(
-            max(snapshot_ts_utc) - interval '15 minutes',
-            '1970-01-01'::timestamptz
+    where
+        snapshot_ts_utc >= (
+            select
+                coalesce(
+                    max(existing.snapshot_ts_utc) - interval '15 minutes',
+                    '1970-01-01'::timestamptz
+                )
+            from {{ this }} as existing
         )
-        from {{ this }}
-    )
     {% endif %}
 ),
 

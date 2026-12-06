@@ -1,0 +1,15 @@
+.git
+.venv
+venv
+.env
+__pycache__
+*.py[cod]
+*.egg-info
+.pytest_cache
+.ruff_cache
+.mypy_cache
+dbt_aviation/target
+dbt_aviation/logs
+dbt_aviation/dbt_packages
+*.docx
+*.pdf

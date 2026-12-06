@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from aviation_ops.config import Settings
-from aviation_ops.ingestion import airports, metar, opensky
+from aviation_ops.ingestion import airports, http_client, metar, opensky
 from aviation_ops.ingestion.metar import parse_metar_payload
 from aviation_ops.ingestion.opensky import parse_opensky_payload
 from aviation_ops.ingestion.schemas import OpenSkyStateVector, validate_batch
@@ -203,9 +203,9 @@ def test_metar_and_opensky_quarantine_non_dict_and_missing_time_payloads() -> No
 def test_html_json_error_retries_and_airports_4xx_fast_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sleeps: list[int] = []
-    monkeypatch.setattr(metar.time, "sleep", lambda s: sleeps.append(s))
-    monkeypatch.setattr(airports.time, "sleep", lambda s: sleeps.append(s))
+    sleeps: list[float] = []
+    monkeypatch.setattr(http_client.time, "sleep", lambda s: sleeps.append(s))
+    monkeypatch.setattr(http_client.random, "uniform", lambda _a, _b: 0.0)
 
     # METAR: attempt 1 returns HTML body (JSONDecodeError -> ValueError), attempt 2 succeeds
     html_resp = httpx.Response(
@@ -221,12 +221,12 @@ def test_html_json_error_retries_and_airports_4xx_fast_fails(
     fake_client = MagicMock()
     fake_client.__enter__.return_value = fake_client
     fake_client.get.side_effect = [html_resp, ok_resp]
-    monkeypatch.setattr(metar.httpx, "Client", lambda **_: fake_client)
+    monkeypatch.setattr(http_client.httpx, "Client", lambda **_: fake_client)
 
-    data = metar.fetch_metar_payload(Settings())
+    data = metar.fetch_metar_payload(Settings(_env_file=None))
     assert data == [{"icaoId": "WMKK"}]
     assert fake_client.get.call_count == 2
-    assert sleeps == [2]
+    assert sleeps == [2.0]
 
     # Airports: HTTP 404 must fail immediately without sleeping or retrying
     sleeps.clear()
@@ -238,7 +238,7 @@ def test_html_json_error_retries_and_airports_4xx_fast_fails(
     fake_airports_client = MagicMock()
     fake_airports_client.__enter__.return_value = fake_airports_client
     fake_airports_client.get.return_value = not_found_resp
-    monkeypatch.setattr(airports.httpx, "Client", lambda **_: fake_airports_client)
+    monkeypatch.setattr(http_client.httpx, "Client", lambda **_: fake_airports_client)
 
     with pytest.raises(httpx.HTTPStatusError):
         airports.download_airports_csv()
@@ -246,7 +246,6 @@ def test_html_json_error_retries_and_airports_4xx_fast_fails(
     assert sleeps == []
 
     # OpenSky: HTML 200 body retries and recovers on next attempt
-    monkeypatch.setattr(opensky.time, "sleep", lambda s: sleeps.append(s))
     os_html = httpx.Response(
         200,
         text="<html>proxy error</html>",
@@ -260,9 +259,9 @@ def test_html_json_error_retries_and_airports_4xx_fast_fails(
     fake_os_client = MagicMock()
     fake_os_client.__enter__.return_value = fake_os_client
     fake_os_client.get.side_effect = [os_html, os_ok]
-    monkeypatch.setattr(opensky.httpx, "Client", lambda **_: fake_os_client)
+    monkeypatch.setattr(http_client.httpx, "Client", lambda **_: fake_os_client)
 
-    os_data = opensky.fetch_opensky_payload(Settings())
+    os_data = opensky.fetch_opensky_payload(Settings(_env_file=None))
     assert os_data == {"time": 1764734400, "states": []}
     assert fake_os_client.get.call_count == 2
-    assert sleeps == [2]
+    assert sleeps == [2.0]

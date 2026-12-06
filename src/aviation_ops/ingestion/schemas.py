@@ -1,5 +1,5 @@
 import hashlib
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from fractions import Fraction
 from typing import Any, TypeVar
 
@@ -9,7 +9,7 @@ T = TypeVar("T", bound=BaseModel)
 
 
 class OpenSkyStateVector(BaseModel):
-    """Validated ADS-B aircraft state vector from OpenSky Network."""
+    """Validated 17-field ADS-B aircraft state vector contract."""
 
     icao24: str = Field(..., min_length=1)
     callsign: str | None = None
@@ -23,6 +23,11 @@ class OpenSkyStateVector(BaseModel):
     velocity: float | None = Field(default=None, ge=0.0, le=400.0)
     true_track: float | None = None
     vertical_rate: float | None = None
+    sensors: list[int] | None = None
+    geo_altitude: float | None = Field(default=None, ge=-500.0, le=25000.0)
+    squawk: str | None = None
+    spi: bool | None = None
+    position_source: int | None = Field(default=None, ge=0, le=10)
 
     @field_validator(
         "time_position",
@@ -33,12 +38,26 @@ class OpenSkyStateVector(BaseModel):
         "velocity",
         "true_track",
         "vertical_rate",
+        "geo_altitude",
+        "position_source",
         mode="before",
     )
     @classmethod
     def reject_bool_for_numeric(cls, value: Any) -> Any:
         if isinstance(value, bool):
             raise ValueError("Boolean value is not valid for numeric telemetry field")
+        return value
+
+    @field_validator("sensors", mode="before")
+    @classmethod
+    def validate_sensors_list(cls, value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, list):
+            raise ValueError("sensors must be a list of integers or null")
+        for elem in value:
+            if isinstance(elem, bool):
+                raise ValueError("Boolean value is not valid in sensors list")
         return value
 
     @field_validator("icao24", mode="before")
@@ -48,11 +67,13 @@ class OpenSkyStateVector(BaseModel):
             raise ValueError("icao24 must be a non-empty string")
         return value.strip().lower()
 
-    @field_validator("callsign", mode="before")
+    @field_validator("callsign", "squawk", mode="before")
     @classmethod
-    def clean_callsign(cls, value: Any) -> str | None:
+    def clean_optional_code(cls, value: Any) -> str | None:
         if value is None:
             return None
+        if isinstance(value, bool):
+            raise ValueError("Boolean value is not valid for string code field")
         cleaned = str(value).strip()
         return cleaned if cleaned else None
 
@@ -90,12 +111,12 @@ class MetarObservation(BaseModel):
         if isinstance(value, bool):
             raise ValueError("obs_time_utc cannot be a boolean")
         if isinstance(value, (int, float)):
-            return datetime.fromtimestamp(value, tz=timezone.utc)
+            return datetime.fromtimestamp(value, tz=UTC)
         if isinstance(value, datetime):
-            return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
         if isinstance(value, str):
             parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-            return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+            return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
         raise ValueError(f"Unsupported obs_time_utc format: {value!r}")
 
     @field_validator("visibility_sm", mode="before")
@@ -164,7 +185,7 @@ def validate_batch(
             quarantined_records.append(
                 {
                     "batch_id": batch_id,
-                    "rejected_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "rejected_at_utc": datetime.now(UTC).isoformat(),
                     "error_reason": "; ".join(
                         f"{'.'.join(str(loc) for loc in err['loc'])}: {err['msg']}"
                         for err in exc.errors()

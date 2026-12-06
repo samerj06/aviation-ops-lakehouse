@@ -29,11 +29,13 @@ select
     raw_metar
 from metar
 {% if is_incremental() %}
-where obs_hour_utc >= (
-    select coalesce(
-        max(obs_hour_utc) - interval '2 hours',
-        '1970-01-01'::timestamptz
+where
+    obs_hour_utc >= (
+        select
+            coalesce(
+                max(existing.obs_hour_utc) - interval '2 hours',
+                '1970-01-01'::timestamptz
+            )
+        from {{ this }} as existing
     )
-    from {{ this }}
-)
 {% endif %}

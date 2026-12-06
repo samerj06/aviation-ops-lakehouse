@@ -39,8 +39,11 @@ unit_tests:
         is_incremental: true
     given:
       - input: this
-        rows:
-          - {event_hash: "existing_hwm", snapshot_ts_utc: "2026-12-03 10:30:00+00"}
+        format: sql
+        rows: |
+          select
+            'existing_hwm'::text as event_hash,
+            '2026-12-03 10:30:00+00'::timestamptz as snapshot_ts_utc
       - input: ref('stg_opensky_states')
         rows:
           - {event_hash: "old_outside", icao24: "ac0003", snapshot_ts_utc: "2026-12-03 09:50:00+00", on_ground: false, vertical_rate_ms: null, altitude_m: 1000.0}

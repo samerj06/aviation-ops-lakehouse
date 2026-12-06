@@ -1,88 +1,56 @@
-import logging
 import time
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any
 
-import httpx
-import polars as pl
+import polars
 
 from aviation_ops.config import Settings, get_settings
+from aviation_ops.ingestion.http_client import DEFAULT_RETRY_DELAYS_SECONDS, get_json_with_retry
 from aviation_ops.ingestion.schemas import (
     MetarObservation,
     compute_event_hash,
     validate_batch,
 )
+from aviation_ops.ingestion.sinks import IngestionSink, resolve_sink
+from aviation_ops.observability import get_logger, record_ingestion_batch_metrics
 from aviation_ops.storage import MinIOStorage
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 METAR_URL = "https://aviationweather.gov/api/data/metar"
-RETRY_DELAYS_SECONDS = (2, 4, 8)
+RETRY_DELAYS_SECONDS = DEFAULT_RETRY_DELAYS_SECONDS
 
-METAR_POLARS_SCHEMA: dict[str, pl.DataType] = {
-    "event_hash": pl.String,
-    "batch_id": pl.String,
-    "icao_id": pl.String,
-    "obs_time_utc": pl.Datetime("us", "UTC"),
-    "temp_c": pl.Float64,
-    "wind_speed_kt": pl.Float64,
-    "visibility_sm": pl.Float64,
-    "flight_category": pl.String,
-    "raw_metar": pl.String,
+METAR_POLARS_SCHEMA: dict[str, polars.DataType] = {
+    "event_hash": polars.String(),
+    "batch_id": polars.String(),
+    "icao_id": polars.String(),
+    "obs_time_utc": polars.Datetime("us", "UTC"),
+    "temp_c": polars.Float64(),
+    "wind_speed_kt": polars.Float64(),
+    "visibility_sm": polars.Float64(),
+    "flight_category": polars.String(),
+    "raw_metar": polars.String(),
 }
 
 
 def fetch_metar_payload(settings: Settings) -> list[dict[str, Any]]:
-    """Fetch latest METAR observations for target hub airports with exponential backoff."""
+    """Fetch latest METAR observations for target hub airports with retry/backoff."""
     params = {
         "ids": ",".join(settings.target_hub_list),
         "format": "json",
     }
-    headers = {"User-Agent": "aviation-ops-lakehouse/0.1"}
-
-    last_error: Exception | None = None
-    with httpx.Client(timeout=20.0, headers=headers) as client:
-        for attempt, delay in enumerate(RETRY_DELAYS_SECONDS, start=1):
-            try:
-                response = client.get(METAR_URL, params=params)
-                if response.status_code == 204:
-                    return []
-                if response.status_code == 429 or response.status_code >= 500:
-                    raise httpx.HTTPStatusError(
-                        f"Retryable HTTP {response.status_code} from AviationWeather",
-                        request=response.request,
-                        response=response,
-                    )
-                response.raise_for_status()
-                data = response.json()
-                if not isinstance(data, list):
-                    raise ValueError(
-                        f"Expected JSON list from AviationWeather, got {type(data).__name__}"
-                    )
-                return data
-            except (httpx.HTTPStatusError, httpx.RequestError, ValueError) as exc:
-                last_error = exc
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                if (
-                    isinstance(exc, httpx.HTTPStatusError)
-                    and status not in (None, 429)
-                    and status < 500
-                ):
-                    raise
-                logger.warning(
-                    "METAR request attempt %d/%d failed (%s); retrying in %ds",
-                    attempt,
-                    len(RETRY_DELAYS_SECONDS),
-                    exc,
-                    delay,
-                )
-                if attempt < len(RETRY_DELAYS_SECONDS):
-                    time.sleep(delay)
-
-    raise RuntimeError(
-        f"METAR API failed after {len(RETRY_DELAYS_SECONDS)} attempts"
-    ) from last_error
+    data = get_json_with_retry(
+        METAR_URL,
+        source_name="AviationWeather",
+        params=params,
+        timeout=20.0,
+        retry_delays=RETRY_DELAYS_SECONDS,
+        allow_204_empty_list=True,
+    )
+    if not isinstance(data, list):
+        raise ValueError(f"Expected JSON list from AviationWeather, got {type(data).__name__}")
+    return data
 
 
 def parse_metar_payload(
@@ -94,7 +62,7 @@ def parse_metar_payload(
         return [], [
             {
                 "batch_id": batch_id,
-                "rejected_at_utc": datetime.now(timezone.utc).isoformat(),
+                "rejected_at_utc": datetime.now(UTC).isoformat(),
                 "error_reason": (
                     f"Expected JSON list for METAR payload, got {type(payload).__name__}"
                 ),
@@ -109,7 +77,7 @@ def parse_metar_payload(
             pre_quarantined.append(
                 {
                     "batch_id": batch_id,
-                    "rejected_at_utc": datetime.now(timezone.utc).isoformat(),
+                    "rejected_at_utc": datetime.now(UTC).isoformat(),
                     "error_reason": (
                         f"Expected JSON object for METAR record, got {type(item).__name__}"
                     ),
@@ -145,41 +113,78 @@ def parse_metar_payload(
     return valid_rows, all_quarantined
 
 
+def resolve_metar_partition_ts(valid_rows: list[dict[str, Any]]) -> datetime:
+    """Derive Hive S3 partition timestamp from observation obs_time_utc to avoid midnight drift."""
+    obs_timestamps: list[datetime] = [
+        ts for row in valid_rows if isinstance((ts := row.get("obs_time_utc")), datetime)
+    ]
+    if obs_timestamps:
+        return max(obs_timestamps)
+    return datetime.now(UTC)
+
+
 def ingest_metar(
     settings: Settings | None = None,
     storage: MinIOStorage | None = None,
+    sink: IngestionSink | None = None,
 ) -> str | None:
-    """Extract live METAR reports, validate, and write Bronze Parquet + quarantine to MinIO."""
+    """Extract live METAR reports, validate, and emit Bronze Parquet + quarantine via sink."""
     cfg = settings or get_settings()
-    store = storage or MinIOStorage(cfg)
+    resolved_sink = resolve_sink(settings=cfg, storage=storage, sink=sink)
     batch_id = uuid.uuid4().hex[:12]
+    t0 = time.perf_counter()
 
-    payload = fetch_metar_payload(cfg)
-    valid_rows, quarantined = parse_metar_payload(payload, batch_id)
-    partition = datetime.now(timezone.utc).strftime("year=%Y/month=%m/day=%d")
+    try:
+        payload = fetch_metar_payload(cfg)
+        valid_rows, quarantined = parse_metar_payload(payload, batch_id)
+    except Exception as exc:
+        latency_ms = (time.perf_counter() - t0) * 1000.0
+        record_ingestion_batch_metrics(
+            source="metar",
+            provider="aviationweather",
+            batch_id=batch_id,
+            status="error",
+            api_latency_ms=latency_ms,
+            rows_valid=0,
+            rows_quarantined=0,
+            error_message=str(exc),
+            settings=cfg,
+        )
+        raise
 
-    if quarantined:
-        q_key = f"quarantine/metar/{partition}/batch_{batch_id}.jsonl"
-        store.write_quarantine_jsonl(quarantined, q_key)
-        logger.info("Quarantined %d malformed METAR records -> %s", len(quarantined), q_key)
-
-    if not valid_rows:
-        logger.warning("No valid METAR records in batch %s", batch_id)
-        return None
-
-    df = pl.DataFrame(valid_rows, schema=METAR_POLARS_SCHEMA)
-    parquet_key = f"bronze/metar/{partition}/metar_{batch_id}.parquet"
-    store.write_parquet(df, parquet_key)
-    logger.info(
-        "Wrote %d valid METAR records (%d quarantined) -> %s",
-        len(valid_rows),
-        len(quarantined),
-        parquet_key,
+    latency_ms = (time.perf_counter() - t0) * 1000.0
+    partition_ts = resolve_metar_partition_ts(valid_rows)
+    emitted_key = resolved_sink.emit_batch(
+        "metar",
+        valid_rows,
+        quarantined,
+        schema=METAR_POLARS_SCHEMA,
+        batch_id=batch_id,
+        partition_ts_utc=partition_ts,
+        file_prefix="metar",
     )
-    return parquet_key
+    record_ingestion_batch_metrics(
+        source="metar",
+        provider="aviationweather",
+        batch_id=batch_id,
+        status="success",
+        api_latency_ms=latency_ms,
+        rows_valid=len(valid_rows),
+        rows_quarantined=len(quarantined),
+        poll_ts_utc=partition_ts,
+        settings=cfg,
+    )
+    logger.info(
+        "metar_batch_ingested",
+        batch_id=batch_id,
+        api_latency_ms=round(latency_ms, 2),
+        rows_valid=len(valid_rows),
+        rows_quarantined=len(quarantined),
+        s3_key=emitted_key,
+    )
+    return emitted_key
 
 
 if __name__ == "__main__":
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     key = ingest_metar()
     print(f"METAR Bronze Parquet key: {key}")

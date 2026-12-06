@@ -1,11 +1,14 @@
 {{
     config(
         materialized='incremental',
-        unique_key='event_hash',
+        unique_key=['event_hash', 'snapshot_ts_utc'],
         incremental_strategy='merge',
+        partition_by_column='snapshot_ts_utc',
+        pre_hook="{{ ensure_model_partitions(this, 'snapshot_ts_utc', days_ahead=7) }}",
+        post_hook="{{ ensure_model_partitions(this, 'snapshot_ts_utc', days_ahead=7) }}",
         indexes=[
             {'columns': ['snapshot_ts_utc']},
-            {'columns': ['event_hash'], 'unique': True},
+            {'columns': ['event_hash', 'snapshot_ts_utc'], 'unique': True},
         ]
     )
 }}
@@ -30,7 +33,7 @@ telemetry as (
     select *
     from {{ ref('stg_opensky_states') }}
     {% if is_incremental() %}
-    where snapshot_ts_utc >= (select lag_context_cutoff_utc from cutoff)
+    where snapshot_ts_utc >= (select c.lag_context_cutoff_utc from cutoff as c)
     {% endif %}
 ),
 
@@ -73,5 +76,5 @@ select
     ingested_at_utc
 from with_lag
 {% if is_incremental() %}
-where snapshot_ts_utc >= (select lookback_cutoff_utc from cutoff)
+where snapshot_ts_utc >= (select c.lookback_cutoff_utc from cutoff as c)
 {% endif %}

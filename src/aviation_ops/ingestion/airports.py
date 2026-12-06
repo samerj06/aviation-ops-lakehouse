@@ -1,73 +1,38 @@
 import csv
 import io
 import logging
-import time
 
-import httpx
-import polars as pl
+import polars
 
 from aviation_ops.config import Settings, get_settings
+from aviation_ops.ingestion.http_client import DEFAULT_RETRY_DELAYS_SECONDS, get_bytes_with_retry
+from aviation_ops.ingestion.sinks import IngestionSink, resolve_sink
 from aviation_ops.storage import MinIOStorage
 
 logger = logging.getLogger(__name__)
 
 AIRPORTS_CSV_URL = "https://davidmegginson.github.io/ourairports-data/airports.csv"
 AIRPORTS_BRONZE_KEY = "bronze/airports/airports_reference.parquet"
-RETRY_DELAYS_SECONDS = (2, 4, 8)
+RETRY_DELAYS_SECONDS = DEFAULT_RETRY_DELAYS_SECONDS
 
 
 def download_airports_csv() -> bytes:
     """Download global airport reference CSV from OurAirports with exponential backoff."""
-    headers = {"User-Agent": "aviation-ops-lakehouse/0.1"}
-    last_error: Exception | None = None
-
-    with httpx.Client(timeout=30.0, follow_redirects=True, headers=headers) as client:
-        for attempt, delay in enumerate(RETRY_DELAYS_SECONDS, start=1):
-            try:
-                response = client.get(AIRPORTS_CSV_URL)
-                if response.status_code == 429 or response.status_code >= 500:
-                    raise httpx.HTTPStatusError(
-                        f"Retryable HTTP {response.status_code} from OurAirports",
-                        request=response.request,
-                        response=response,
-                    )
-                response.raise_for_status()
-                return response.content
-            except (httpx.HTTPStatusError, httpx.RequestError) as exc:
-                last_error = exc
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-                if (
-                    isinstance(exc, httpx.HTTPStatusError)
-                    and status not in (None, 429)
-                    and status < 500
-                ):
-                    raise
-                logger.warning(
-                    "OurAirports download attempt %d/%d failed (%s); retrying in %ds",
-                    attempt,
-                    len(RETRY_DELAYS_SECONDS),
-                    exc,
-                    delay,
-                )
-                if attempt < len(RETRY_DELAYS_SECONDS):
-                    time.sleep(delay)
-
-    raise RuntimeError("OurAirports CSV download failed after retries") from last_error
+    return get_bytes_with_retry(
+        AIRPORTS_CSV_URL,
+        source_name="OurAirports",
+        timeout=30.0,
+        follow_redirects=True,
+        retry_delays=RETRY_DELAYS_SECONDS,
+    )
 
 
-def ingest_airports(
-    settings: Settings | None = None,
-    storage: MinIOStorage | None = None,
-) -> str:
-    """Download OurAirports CSV, filter to valid 4-char ICAO codes, and write Bronze Parquet."""
-    cfg = settings or get_settings()
-    store = storage or MinIOStorage(cfg)
-
-    raw_csv = download_airports_csv()
+def clean_airports_csv_bytes(raw_csv: bytes) -> polars.DataFrame:
+    """Parse OurAirports CSV bytes and filter to valid 4-character ICAO airports."""
     text_stream = io.StringIO(raw_csv.decode("utf-8", errors="replace"))
     csv_row_count = max(sum(1 for _ in csv.reader(text_stream)) - 1, 0)
 
-    df = pl.read_csv(io.BytesIO(raw_csv), infer_schema_length=0, ignore_errors=True)
+    df = polars.read_csv(io.BytesIO(raw_csv), infer_schema_length=0, ignore_errors=True)
     parse_dropped = max(csv_row_count - df.height, 0)
     if parse_dropped > 0:
         logger.warning(
@@ -76,40 +41,50 @@ def ingest_airports(
             csv_row_count,
         )
 
-    cleaned = (
+    return (
         df.select(
-            pl.col("ident")
-            .cast(pl.String)
+            polars.col("ident")
+            .cast(polars.String)
             .str.strip_chars()
             .str.to_uppercase()
             .alias("airport_icao"),
-            pl.col("name").cast(pl.String).str.strip_chars().alias("airport_name"),
-            pl.col("type").cast(pl.String).str.strip_chars().alias("airport_type"),
-            pl.col("iso_country")
-            .cast(pl.String)
+            polars.col("name").cast(polars.String).str.strip_chars().alias("airport_name"),
+            polars.col("type").cast(polars.String).str.strip_chars().alias("airport_type"),
+            polars.col("iso_country")
+            .cast(polars.String)
             .str.strip_chars()
             .str.to_uppercase()
             .alias("iso_country"),
-            pl.col("municipality").cast(pl.String).str.strip_chars().alias("municipality"),
-            pl.col("latitude_deg").cast(pl.Float64, strict=False),
-            pl.col("longitude_deg").cast(pl.Float64, strict=False),
-            pl.col("elevation_ft").cast(pl.Float64, strict=False),
+            polars.col("municipality").cast(polars.String).str.strip_chars().alias("municipality"),
+            polars.col("latitude_deg").cast(polars.Float64, strict=False),
+            polars.col("longitude_deg").cast(polars.Float64, strict=False),
+            polars.col("elevation_ft").cast(polars.Float64, strict=False),
         )
         .filter(
-            pl.col("airport_icao").is_not_null()
-            & (pl.col("airport_icao").str.len_chars() == 4)
-            & pl.col("airport_icao").str.contains(r"^[A-Z0-9]{4}$")
-            & pl.col("latitude_deg").is_not_null()
-            & pl.col("longitude_deg").is_not_null()
-            & pl.col("latitude_deg").is_between(-90.0, 90.0)
-            & pl.col("longitude_deg").is_between(-180.0, 180.0)
+            polars.col("airport_icao").is_not_null()
+            & (polars.col("airport_icao").str.len_chars() == 4)
+            & polars.col("airport_icao").str.contains(r"^[A-Z0-9]{4}$")
+            & polars.col("latitude_deg").is_not_null()
+            & polars.col("longitude_deg").is_not_null()
+            & polars.col("latitude_deg").is_between(-90.0, 90.0)
+            & polars.col("longitude_deg").is_between(-180.0, 180.0)
         )
         .unique(subset=["airport_icao"], keep="first")
     )
 
-    store.write_parquet(cleaned, AIRPORTS_BRONZE_KEY)
-    logger.info("Wrote %d valid ICAO airports -> %s", cleaned.height, AIRPORTS_BRONZE_KEY)
-    return AIRPORTS_BRONZE_KEY
+
+def ingest_airports(
+    settings: Settings | None = None,
+    storage: MinIOStorage | None = None,
+    sink: IngestionSink | None = None,
+) -> str:
+    """Download OurAirports CSV, filter to valid 4-char ICAO codes, and write Bronze Parquet."""
+    cfg = settings or get_settings()
+    resolved_sink = resolve_sink(settings=cfg, storage=storage, sink=sink)
+
+    raw_csv = download_airports_csv()
+    cleaned = clean_airports_csv_bytes(raw_csv)
+    return resolved_sink.emit_reference_dataframe(cleaned, key=AIRPORTS_BRONZE_KEY)
 
 
 if __name__ == "__main__":

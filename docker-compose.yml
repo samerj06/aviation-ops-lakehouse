@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: postgis/postgis:16-3.4-alpine@sha256:681931a625df344215e9b8998bf34daf146b6a395ceacee4439eb9c85869239f
     container_name: aviation-postgres
     restart: unless-stopped
     ports:
@@ -18,7 +18,7 @@ services:
       retries: 10
 
   minio:
-    image: cgr.dev/chainguard/minio:latest-dev
+    image: cgr.dev/chainguard/minio:latest-dev@sha256:3ba9d4f45ca08987e5820ce22646090cb238235ad1230d7a0671427472b5a60d
     container_name: aviation-minio
     restart: unless-stopped
     command: server /data --console-address ":9001"
@@ -38,7 +38,7 @@ services:
       start_period: 5s
 
   minio-init:
-    image: cgr.dev/chainguard/minio-client:latest-dev
+    image: cgr.dev/chainguard/minio-client:latest-dev@sha256:b66f46e21fbc0802d690cc858da5f4ee091432926a45cbf55ae830ea4c0ecad4
     container_name: aviation-minio-init
     depends_on:
       minio:
@@ -50,9 +50,137 @@ services:
     entrypoint:
       - /bin/sh
       - -c
-      - "mc --config-dir /tmp/.mc alias set local http://minio:9000 $$MINIO_ACCESS_KEY $$MINIO_SECRET_KEY && mc --config-dir /tmp/.mc mb --ignore-existing local/$$MINIO_BUCKET"
+      - 'mc --config-dir /tmp/.mc alias set local http://minio:9000 "$$MINIO_ACCESS_KEY" "$$MINIO_SECRET_KEY" && mc --config-dir /tmp/.mc mb --ignore-existing "local/$$MINIO_BUCKET"'
     restart: "no"
+
+  prefect-server:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aviation-ops-lakehouse:local
+    container_name: aviation-prefect-server
+    restart: unless-stopped
+    command: ["prefect", "server", "start", "--host", "0.0.0.0", "--port", "4200"]
+    ports:
+      - "4200:4200"
+    environment:
+      PREFECT_HOME: /var/lib/prefect
+      PREFECT_SERVER_ANALYTICS_ENABLED: "false"
+    volumes:
+      - prefect_server_data:/var/lib/prefect
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 15
+      start_period: 30s
+
+  prefect-worker:
+    image: aviation-ops-lakehouse:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aviation-prefect-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully
+      prefect-server:
+        condition: service_healthy
+    ports:
+      - "${METRICS_PORT:-9108}:9108"
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      PREFECT_API_URL: http://prefect-server:4200/api
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-aviation_dw}
+      POSTGRES_USER: ${POSTGRES_USER:-aviation}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aviation_dev}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-aviation-lake}
+      ADSB_PROVIDER: ${ADSB_PROVIDER:-opensky}
+      OPENSKY_CLIENT_ID: ${OPENSKY_CLIENT_ID:-}
+      OPENSKY_CLIENT_SECRET: ${OPENSKY_CLIENT_SECRET:-}
+      AIRSPACE_LAMIN: ${AIRSPACE_LAMIN:-0.8}
+      AIRSPACE_LAMAX: ${AIRSPACE_LAMAX:-6.5}
+      AIRSPACE_LOMIN: ${AIRSPACE_LOMIN:-99.5}
+      AIRSPACE_LOMAX: ${AIRSPACE_LOMAX:-104.8}
+      TARGET_HUBS: ${TARGET_HUBS:-WMKK,WSSS,WMKP,WMSA}
+      PARTITION_DAYS_AHEAD: ${PARTITION_DAYS_AHEAD:-7}
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
+      METRICS_ENABLED: ${METRICS_ENABLED:-true}
+      METRICS_PORT: 9108
+      QUARANTINE_SPIKE_THRESHOLD: ${QUARANTINE_SPIKE_THRESHOLD:-0.05}
+      ZERO_ROW_DAYTIME_THRESHOLD: ${ZERO_ROW_DAYTIME_THRESHOLD:-3}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+    command:
+      - /bin/sh
+      - -c
+      - >
+        aviation-ops metrics-server --host 0.0.0.0 --port 9108 &
+        prefect --no-prompt work-pool create --type process --overwrite aviation-process-pool &&
+        prefect --no-prompt deploy --all &&
+        exec prefect worker start --pool aviation-process-pool
+
+  dashboard:
+    image: aviation-ops-lakehouse:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aviation-dashboard
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "8501:8501"
+    environment:
+      APP_ENV: ${APP_ENV:-dev}
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      POSTGRES_DB: ${POSTGRES_DB:-aviation_dw}
+      POSTGRES_USER: ${POSTGRES_USER:-aviation}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-aviation_dev}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ACCESS_KEY: ${MINIO_ACCESS_KEY:-minioadmin}
+      MINIO_SECRET_KEY: ${MINIO_SECRET_KEY:-minioadmin123}
+      MINIO_BUCKET: ${MINIO_BUCKET:-aviation-lake}
+      TARGET_HUBS: ${TARGET_HUBS:-WMKK,WSSS,WMKP,WMSA}
+    command:
+      [
+        "streamlit",
+        "run",
+        "dashboard/app.py",
+        "--server.address=0.0.0.0",
+        "--server.port=8501",
+        "--server.headless=true",
+      ]
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8501/_stcore/health', timeout=3)",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
 
 volumes:
   pg_data:
   minio_data:
+  prefect_server_data:

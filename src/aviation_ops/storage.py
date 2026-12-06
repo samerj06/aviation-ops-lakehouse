@@ -4,7 +4,7 @@ from contextlib import closing
 from typing import Any
 
 import boto3
-import polars as pl
+import polars
 from botocore.config import Config
 
 from aviation_ops.config import Settings, get_settings
@@ -25,7 +25,7 @@ class MinIOStorage:
             config=Config(signature_version="s3v4"),
         )
 
-    def write_parquet(self, df: pl.DataFrame, key: str) -> str:
+    def write_parquet(self, df: polars.DataFrame, key: str) -> str:
         """Serialize a Polars DataFrame to Parquet in memory and stream upload to MinIO."""
         buffer = io.BytesIO()
         df.write_parquet(buffer)
@@ -51,12 +51,19 @@ class MinIOStorage:
         )
         return key
 
-    def read_parquet(self, key: str) -> pl.DataFrame:
+    def read_parquet(self, key: str) -> polars.DataFrame:
         """Download a Parquet object from MinIO and return a Polars DataFrame."""
         response = self.client.get_object(Bucket=self.bucket, Key=key)
         with closing(response["Body"]) as body:
             raw_bytes = body.read()
-        return pl.read_parquet(io.BytesIO(raw_bytes))
+        return polars.read_parquet(io.BytesIO(raw_bytes))
+
+    def read_text(self, key: str) -> str:
+        """Download a UTF-8 text/JSONL object from MinIO with deterministic stream closure."""
+        response = self.client.get_object(Bucket=self.bucket, Key=key)
+        with closing(response["Body"]) as body:
+            raw_bytes: bytes = body.read()
+        return raw_bytes.decode("utf-8", errors="replace")
 
     def list_keys(self, prefix: str) -> list[str]:
         """List all object keys in the bucket under the given prefix."""

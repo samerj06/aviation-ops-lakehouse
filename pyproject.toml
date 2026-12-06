@@ -15,18 +15,31 @@ dependencies = [
     "polars",
     "pyarrow",
     "boto3",
+    "botocore",
     "psycopg[binary]",
     "prefect>=3.0",
-    "dbt-postgres>=1.8",
+    "dbt-core>=1.8,<1.12",
+    "dbt-postgres>=1.8,<1.12",
     "streamlit>=1.50",
     "plotly>=5.24",
+    "structlog>=24.1",
+    "prometheus-client>=0.20",
 ]
+
+[project.scripts]
+aviation-ops = "aviation_ops.cli:main"
 
 [project.optional-dependencies]
 dev = [
+    "jinja2>=3.1",
+    "mypy>=1.10",
+    "pre-commit>=3.7",
     "pytest",
+    "pyyaml>=6.0",
     "ruff",
-    "sqlglot",
+    "sqlfluff>=3.0",
+    "sqlfluff-templater-dbt>=3.0",
+    "types-PyYAML>=6.0",
 ]
 
 [tool.setuptools.packages.find]
@@ -37,7 +50,66 @@ line-length = 100
 target-version = "py311"
 
 [tool.ruff.lint]
-select = ["E", "F", "I"]
+select = ["E", "F", "I", "B", "UP", "SIM", "PTH", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"
+warn_unused_configs = true
+
+[[tool.mypy.overrides]]
+module = [
+    "boto3.*",
+    "botocore.*",
+    "plotly.*",
+]
+ignore_missing_imports = true
+
+[tool.sqlfluff.core]
+dialect = "postgres"
+templater = "dbt"
+max_line_length = 100
+exclude_rules = ["RF04", "ST06"]
+
+[tool.sqlfluff.indentation]
+indent_unit = "space"
+tab_space_size = 4
+indented_joins = false
+indented_using_on = true
+template_blocks_indent = false
+
+[tool.sqlfluff.templater.dbt]
+project_dir = "dbt_aviation"
+profiles_dir = "dbt_aviation"
+profile = "dbt_aviation"
+target = "dev"
+
+[tool.sqlfluff.templater.jinja]
+apply_dbt_builtins = true
+
+[tool.sqlfluff.templater.jinja.macros]
+dbt_env_var = "{% macro env_var(var_name, default_value='') %}{{ default_value }}{% endmacro %}"
+dbt_ensure_partitions = "{% macro ensure_model_partitions(relation, partition_column='snapshot_ts_utc', days_ahead=7, staging_temp_table=none) %}{% endmacro %}"
+dbt_ensure_metrics = "{% macro ensure_pipeline_metrics_table() %}{% endmacro %}"
+
+[tool.sqlfluff.rules.capitalisation.keywords]
+capitalisation_policy = "lower"
+
+[tool.sqlfluff.rules.capitalisation.functions]
+extended_capitalisation_policy = "lower"
+
+[tool.sqlfluff.rules.capitalisation.literals]
+capitalisation_policy = "lower"
+
+[tool.sqlfluff.rules.capitalisation.types]
+extended_capitalisation_policy = "lower"
+
+[tool.sqlfluff.rules.capitalisation.identifiers]
+extended_capitalisation_policy = "lower"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "integration: live PostGIS 16 + MinIO warehouse integration tests",
+]

@@ -10,7 +10,7 @@ models:
           - unique
 
   - name: dim_aircraft
-    description: "Aircraft dimension table (1 row per unique icao24 transponder)."
+    description: "Incremental aircraft dimension table (1 row per unique icao24 transponder)."
     columns:
       - name: icao24
         tests:
@@ -18,7 +18,7 @@ models:
           - unique
 
   - name: fct_aircraft_telemetry
-    description: "Incremental aircraft telemetry fact table (1 row per icao24 per snapshot)."
+    description: "Partitioned incremental aircraft telemetry fact table (1 row per icao24 per snapshot)."
     columns:
       - name: telemetry_sk
         tests:
@@ -67,7 +67,7 @@ models:
                 values: ["VFR", "MVFR", "IFR", "LIFR", "UNKNOWN"]
 
   - name: mart_hub_congestion_hourly
-    description: "Hourly hub airspace congestion & weather-impact KPI mart."
+    description: "Incremental hourly hub airspace congestion & weather-impact KPI mart."
     columns:
       - name: airport_icao
         tests:
@@ -83,17 +83,34 @@ models:
         tests:
           - not_null
 
+  - name: mart_pipeline_sla_monitor
+    description: "Governed Gold view over raw.pipeline_run_metrics exposing live batch SLIs and alerts."
+    columns:
+      - name: metric_id
+        tests:
+          - not_null
+          - unique
+      - name: component
+        tests:
+          - not_null
+      - name: status
+        tests:
+          - not_null
+
 unit_tests:
   - name: test_hub_congestion_missing_weather_is_null_sql
     description: "Verify missing METAR rows and empty UNKNOWN METAR rows produce is_adverse_weather = null instead of false."
     model: mart_hub_congestion_hourly
+    overrides:
+      macros:
+        is_incremental: false
     given:
       - input: ref('fct_aircraft_telemetry')
         rows:
-          - {icao24: "ac01", nearest_hub_icao: "WMKK", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "DESCENT", velocity_ms: 80.0, distance_to_hub_km: 12.0}
-          - {icao24: "ac02", nearest_hub_icao: "WSSS", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "CRUISE", velocity_ms: 210.0, distance_to_hub_km: 20.0}
-          - {icao24: "ac03", nearest_hub_icao: "WMKP", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "CLIMB", velocity_ms: 140.0, distance_to_hub_km: 15.0}
-          - {icao24: "ac04", nearest_hub_icao: "WMSA", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "GROUND", velocity_ms: 5.0, distance_to_hub_km: 1.0}
+          - {icao24: "ac01", nearest_hub_icao: "WMKK", snapshot_ts_utc: "2026-12-03 10:05:00+00", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "DESCENT", velocity_ms: 80.0, distance_to_hub_km: 12.0}
+          - {icao24: "ac02", nearest_hub_icao: "WSSS", snapshot_ts_utc: "2026-12-03 10:05:00+00", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "CRUISE", velocity_ms: 210.0, distance_to_hub_km: 20.0}
+          - {icao24: "ac03", nearest_hub_icao: "WMKP", snapshot_ts_utc: "2026-12-03 10:05:00+00", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "CLIMB", velocity_ms: 140.0, distance_to_hub_km: 15.0}
+          - {icao24: "ac04", nearest_hub_icao: "WMSA", snapshot_ts_utc: "2026-12-03 10:05:00+00", snapshot_hour_utc: "2026-12-03 10:00:00+00", flight_phase: "GROUND", velocity_ms: 5.0, distance_to_hub_km: 1.0}
       - input: ref('fct_weather_hourly')
         rows:
           - {airport_icao: "WSSS", obs_hour_utc: "2026-12-03 10:00:00+00", flight_category: "UNKNOWN", wind_speed_kt: null, visibility_sm: null}
@@ -111,3 +128,70 @@ unit_tests:
         - {airport_icao: "WSSS", unique_aircraft_count: 1, is_adverse_weather: null}
         - {airport_icao: "WMKP", unique_aircraft_count: 1, is_adverse_weather: true}
         - {airport_icao: "WMSA", unique_aircraft_count: 1, is_adverse_weather: false}
+
+  - name: test_dim_aircraft_incremental_merge_sql
+    description: "Verify incremental dim_aircraft preserves LEAST(first_seen_utc) and non-null callsign when newer pings omit callsign."
+    model: dim_aircraft
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        format: sql
+        rows: |
+          select
+            'ac01'::varchar(16) as icao24,
+            'Malaysia'::varchar(128) as origin_country,
+            'MAS370'::varchar(32) as latest_callsign,
+            '2026-12-01 08:00:00+00'::timestamptz as first_seen_utc,
+            '2026-12-05 10:30:00+00'::timestamptz as last_seen_utc
+          union all
+          select
+            'ac02'::varchar(16) as icao24,
+            'Singapore'::varchar(128) as origin_country,
+            'SIA101'::varchar(32) as latest_callsign,
+            '2026-12-02 09:00:00+00'::timestamptz as first_seen_utc,
+            '2026-12-05 10:25:00+00'::timestamptz as last_seen_utc
+      - input: ref('stg_opensky_states')
+        rows:
+          - {event_hash: "old_skip", icao24: "ac99", callsign: "OLD999", origin_country: "Thailand", snapshot_ts_utc: "2026-12-05 09:00:00+00"}
+          - {event_hash: "e_ac01_null", icao24: "ac01", callsign: null, origin_country: "Malaysia", snapshot_ts_utc: "2026-12-05 10:35:00+00"}
+          - {event_hash: "e_ac02_new", icao24: "ac02", callsign: "SIA202", origin_country: "Singapore", snapshot_ts_utc: "2026-12-05 10:35:00+00"}
+          - {event_hash: "e_ac03_brand_new", icao24: "ac03", callsign: "AXM500", origin_country: "Malaysia", snapshot_ts_utc: "2026-12-05 10:36:00+00"}
+    expect:
+      rows:
+        - {icao24: "ac01", origin_country: "Malaysia", latest_callsign: "MAS370", first_seen_utc: "2026-12-01 08:00:00+00", last_seen_utc: "2026-12-05 10:35:00+00"}
+        - {icao24: "ac02", origin_country: "Singapore", latest_callsign: "SIA202", first_seen_utc: "2026-12-02 09:00:00+00", last_seen_utc: "2026-12-05 10:35:00+00"}
+        - {icao24: "ac03", origin_country: "Malaysia", latest_callsign: "AXM500", first_seen_utc: "2026-12-05 10:36:00+00", last_seen_utc: "2026-12-05 10:36:00+00"}
+
+  - name: test_hub_congestion_incremental_3h_window_sql
+    description: "Verify incremental mart_hub_congestion_hourly recomputes only the rolling 3-hour window."
+    model: mart_hub_congestion_hourly
+    overrides:
+      macros:
+        is_incremental: true
+    given:
+      - input: this
+        format: sql
+        rows: |
+          select
+            'WMKK'::varchar(10) as airport_icao,
+            '2026-12-05 10:00:00+00'::timestamptz as obs_hour_utc,
+            1::bigint as unique_aircraft_count
+      - input: ref('fct_aircraft_telemetry')
+        rows:
+          - {icao24: "old_ac", nearest_hub_icao: "WMKK", snapshot_ts_utc: "2026-12-05 05:10:00+00", snapshot_hour_utc: "2026-12-05 05:00:00+00", flight_phase: "CRUISE", velocity_ms: 200.0, distance_to_hub_km: 15.0}
+          - {icao24: "win_ac1", nearest_hub_icao: "WMKK", snapshot_ts_utc: "2026-12-05 08:15:00+00", snapshot_hour_utc: "2026-12-05 08:00:00+00", flight_phase: "DESCENT", velocity_ms: 95.0, distance_to_hub_km: 20.0}
+          - {icao24: "win_ac2", nearest_hub_icao: "WMKK", snapshot_ts_utc: "2026-12-05 11:05:00+00", snapshot_hour_utc: "2026-12-05 11:00:00+00", flight_phase: "GROUND", velocity_ms: 5.0, distance_to_hub_km: 2.0}
+      - input: ref('fct_weather_hourly')
+        rows:
+          - {airport_icao: "WMKK", obs_hour_utc: "2026-12-05 05:00:00+00", flight_category: "VFR", wind_speed_kt: 5.0, visibility_sm: 10.0}
+          - {airport_icao: "WMKK", obs_hour_utc: "2026-12-05 08:00:00+00", flight_category: "IFR", wind_speed_kt: 18.0, visibility_sm: 2.0}
+          - {airport_icao: "WMKK", obs_hour_utc: "2026-12-05 11:00:00+00", flight_category: "VFR", wind_speed_kt: 6.0, visibility_sm: 10.0}
+      - input: ref('dim_airports')
+        rows:
+          - {airport_icao: "WMKK", airport_name: "Kuala Lumpur Intl"}
+    expect:
+      rows:
+        - {airport_icao: "WMKK", obs_hour_utc: "2026-12-05 08:00:00+00", unique_aircraft_count: 1, descending_count: 1, ground_count: 0, is_adverse_weather: true}
+        - {airport_icao: "WMKK", obs_hour_utc: "2026-12-05 11:00:00+00", unique_aircraft_count: 1, descending_count: 0, ground_count: 1, is_adverse_weather: false}

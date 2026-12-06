@@ -4,7 +4,7 @@ with source as (
 
 normalized as (
     select
-        trim(event_hash)::varchar(64) as event_hash,
+        event_hash::text as event_hash,
         batch_id::varchar(64) as batch_id,
         upper(trim(icao_id))::varchar(10) as airport_icao,
         obs_time_utc::timestamptz as obs_time_utc,
@@ -28,8 +28,9 @@ normalized as (
         trim(raw_metar) as raw_metar,
         ingested_at_utc::timestamptz as ingested_at_utc
     from source
-    where icao_id is not null
-      and obs_time_utc is not null
+    where
+        icao_id is not null
+        and obs_time_utc is not null
 ),
 
 deduplicated as (

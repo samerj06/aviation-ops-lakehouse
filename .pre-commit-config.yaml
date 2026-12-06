@@ -1,0 +1,32 @@
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: check-merge-conflict
+      - id: check-toml
+      - id: check-yaml
+      - id: end-of-file-fixer
+      - id: trailing-whitespace
+
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check --force-exclude
+        language: system
+        types: [python]
+
+      - id: mypy-strict
+        name: mypy --strict (src/aviation_ops, dashboard & scripts)
+        entry: uv run mypy --strict src/aviation_ops dashboard scripts
+        language: system
+        types: [python]
+        pass_filenames: false
+
+      - id: sqlfluff-dbt
+        name: sqlfluff lint (dbt_aviation/models)
+        entry: uv run sqlfluff lint --templater jinja dbt_aviation/models
+        language: system
+        files: ^dbt_aviation/models/.*\.sql$
+        pass_filenames: false
+

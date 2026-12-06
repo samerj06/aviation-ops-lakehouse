@@ -1,0 +1,17 @@
+ident,name,type,iso_country,municipality,latitude_deg,longitude_deg,elevation_ft
+WMKK,Kuala Lumpur International Airport,large_airport,MY,Sepang,2.7456,101.7099,69
+WSSS,Singapore Changi Airport,large_airport,SG,Singapore,1.3644,103.9915,22
+WMKP,Penang International Airport,large_airport,MY,George Town,5.2971,100.2769,11
+WMSA,Sultan Abdul Aziz Shah Airport,medium_airport,MY,Subang,3.1306,101.5493,90
+WBKK,Kota Kinabalu International Airport,large_airport,MY,Kota Kinabalu,5.9372,116.051,10
+WBGG,Kuching International Airport,large_airport,MY,Kuching,1.4847,110.347,89
+VTBS,Suvarnabhumi Airport,large_airport,TH,Bangkok,13.69,100.7501,5
+VTBD,Don Mueang International Airport,large_airport,TH,Bangkok,13.9126,100.6068,9
+WIII,Soekarno-Hatta International Airport,large_airport,ID,Jakarta,-6.1256,106.6559,34
+WADD,I Gusti Ngurah Rai International Airport,large_airport,ID,Denpasar,-8.7482,115.167,14
+RPLL,Ninoy Aquino International Airport,large_airport,PH,Manila,14.5086,121.0198,75
+VVTS,Tan Son Nhat International Airport,large_airport,VN,Ho Chi Minh City,10.8188,106.652,33
+VHHH,Hong Kong International Airport,large_airport,HK,Hong Kong,22.308,113.9185,28
+RCTP,Taiwan Taoyuan International Airport,large_airport,TW,Taoyuan,25.0777,121.2328,106
+RJTT,Tokyo Haneda Airport,large_airport,JP,Tokyo,35.5494,139.7798,35
+RKSI,Incheon International Airport,large_airport,KR,Incheon,37.4602,126.4407,23
